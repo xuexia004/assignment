@@ -5,13 +5,13 @@ import { isReadOnlyConversation } from '../../../types/contracts';
 import { useWorkspaceState, workspaceStore } from '../../../stores/workspaceStore';
 import { isJobActive, statusLabel } from '../../../utils/status';
 import { formatDate } from '../../../utils/format';
-import { kindLabel, stageLabel } from '../../../utils/labels';
+import { kindLabel } from '../../../utils/labels';
 import { isTerminalResult } from '../../../utils/papers';
-import { publicEventMessage } from '../../../utils/activity';
 import { deliveryStatusFor, reportArtifactFor } from '../../../utils/researchBrief';
 import { layoutStore, useLayoutState } from '../../stores/layoutStore';
 import { MarkdownContent } from '../common/MarkdownContent';
 import { ResearchBriefView } from '../common/ResearchBriefView';
+import { RunTimeline } from '../activity/RunTimeline';
 import { PaperCountSelect } from './PaperCountSelect';
 import { paperTitleCitations } from '../../../utils/paperCitations';
 
@@ -40,10 +40,9 @@ export function Conversation() {
   const charCount = Array.from(draft).length;
   const canSubmit = draft.trim().length >= (state.action === 'research' ? 3 : 1) && !state.loadingConversation && !readOnly && !jobActive && !state.sending;
   const lastEvent = state.activeJob?.events.at(-1);
-  const liveEvents = (state.activeJob?.events ?? [])
-    .filter(event => event.kind !== 'error' && event.stage !== 'error')
-    .slice(-4);
   const resultOwner = state.resultJob ?? state.activeJob;
+  const timelineOwner = state.activeJob?.action === 'research' ? state.activeJob : state.resultJob;
+  const timelineActive = Boolean(timelineOwner && timelineOwner.job_id === state.activeJob?.job_id && jobActive);
   const result = resultOwner?.result ?? state.conversation?.result;
   const terminalKey = result && !jobActive && isTerminalResult(result)
     ? `${resultOwner?.job_id ?? 'conversation'}:${result.run_id ?? 'result'}`
@@ -146,15 +145,8 @@ export function Conversation() {
       <div className="message-thread">
         {!state.loadingConversation && visibleMessages.map((message, index) => <MessageRow key={message.id || `${message.role}:${index}`} message={message.role === 'assistant' ? { ...message, content: paperTitleCitations(message.content, citationPapers) } : message}/>) }
         {state.activeJob && jobActive && <div className="job-state-card"><div className={`job-state-icon status-${state.activeJob.status}`}><LoaderCircle size={16} className="spin"/></div><div><strong>{state.activeJob.action === 'chat' ? '讨论任务' : '研究任务'} · {statusLabel(state.activeJob.status)}</strong><p>{state.activeJob.idea}</p></div></div>}
-        {state.activeJob && jobActive && <section className="live-progress" aria-label="任务实时进度">
-          <div className="live-progress-head"><span className="live-dot is-live"/><strong>实时进度</strong><span>{liveEvents.length ? `最近 ${liveEvents.length} 条` : '等待事件'}</span></div>
-          {liveEvents.length ? <ol role="log" aria-live="polite" aria-relevant="additions text">{liveEvents.map(event => <li key={`${event.seq}:${event.kind}`}>
-            <span className="live-stage">{event.stage ? stageLabel(event.stage) : kindLabel(event.kind)}</span>
-            <span className="live-message">{publicEventMessage(event) || (event.kind === 'trace' ? '阶段记录' : kindLabel(event.kind))}</span>
-            <time>{formatDate(event.timestamp)}</time>
-          </li>)}</ol> : <p>正在等待服务端记录进度…</p>}
-        </section>}
         {result && <div className="reading-anchor" ref={resultAnchorRef} aria-hidden="true"/>}
+        {timelineOwner && <RunTimeline key={timelineOwner.job_id} job={timelineOwner} active={timelineActive}/>}
         {result && <ResearchBriefView result={result} job={resultOwner}/>}
         {result && !result.brief && !deliveryStatusFor(result, resultOwner) && (reportArtifactFor(result, resultOwner?.artifacts ?? []) || result.report?.markdown) && <button className="result-link" type="button" onClick={() => layoutStore.openPanel('report')}><FileText size={16}/><span>阅读旧记录中的完整研究报告</span><span className="result-paper-count">{result.selected_papers.length} 篇精选论文</span><ArrowUp size={14}/></button>}
         {state.activeJob?.error && !result && <div className="job-error" role="alert"><CircleAlert size={16}/><span>任务未能完成，已有资料和执行记录已保留。</span></div>}
@@ -182,7 +174,7 @@ export function Conversation() {
               <summary>高级设置</summary>
               <div className="advanced-settings-popover">
                 <label>其他精选数量 <input aria-label="其他精选论文数量" type="number" min={1} max={15} value={state.topK} disabled={jobActive || state.sending} onChange={event => workspaceStore.setTopK(Number(event.target.value))}/></label>
-                <small>推荐使用 3、5 或 8 篇；旧记录中的其他合法数量仍可保留。</small>
+                <small>推荐使用 1、3、5 或 8 篇；旧记录中的其他合法数量仍可保留。</small>
               </div>
             </details>
           </>}

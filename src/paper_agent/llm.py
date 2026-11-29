@@ -106,7 +106,9 @@ class LLMClientProtocol(Protocol):
 
     async def text(self, system: str, user: str) -> str: ...
 
-    async def json(self, system: str, user: str) -> dict: ...
+    async def json(
+        self, system: str, user: str, *, max_output_tokens: int | None = None,
+    ) -> dict: ...
 
 
 class ChatClient:
@@ -144,21 +146,30 @@ class ChatClient:
     async def chat(
         self, messages: list[dict], tools: list[dict] | None = None,
         *, response_format: dict[str, Any] | None = None,
+        max_output_tokens: int | None = None,
     ) -> dict:
         """Return an assistant message including genuine tool_calls.
 
         Requests counts physical HTTP attempts. Token counts use the provider's
         usage response; missing usage is explicitly counted, never estimated.
+        A stage may override the default output limit without changing the
+        shared client's configuration or any other stage's budget.
         """
         if not messages:
             raise ValueError("At least one model message is required")
+        output_limit = (
+            self.settings.llm_max_output_tokens if max_output_tokens is None
+            else max_output_tokens
+        )
+        if isinstance(output_limit, bool) or not isinstance(output_limit, int) or output_limit <= 0:
+            raise ValueError("max_output_tokens must be a positive integer")
         self.usage.logical_calls += 1
         async with self._semaphore:
             self._check_budget()
             payload: dict[str, Any] = {
                 "model": self.settings.llm_model, "messages": messages, "temperature": 0,
                 "max_tokens": min(
-                    self.settings.llm_max_output_tokens,
+                    output_limit,
                     self.settings.llm_max_total_tokens - self.usage.total_tokens,
                 ),
             }
@@ -282,12 +293,15 @@ class ChatClient:
             raise LLMOutputError("Model returned no text content", reason="empty_text")
         return content
 
-    async def json(self, system: str, user: str) -> dict:
+    async def json(
+        self, system: str, user: str, *, max_output_tokens: int | None = None,
+    ) -> dict:
         message = await self.chat(
             [
                 {"role": "system", "content": system + " Return one JSON object, no fences."},
                 {"role": "user", "content": user},
             ], response_format={"type": "json_object"},
+            max_output_tokens=max_output_tokens,
         )
         raw = message.get("content")
         if not isinstance(raw, str):

@@ -48,14 +48,14 @@ def test_paper_reports_use_selected_execution_mode_and_all_finish_before_synthes
             self.completed = set()
             self.report_inputs = None
 
-        async def json(self, system, user):
+        async def json(self, system, user, *, max_output_tokens=None):
             payload = json.loads(user)
             if payload.get("task") == "summarize_paper":
                 self.active += 1
                 self.peak = max(self.peak, self.active)
                 # Scheduling fixture only, not an actual performance measurement.
                 await asyncio.sleep(.01)
-                response = await super().json(system, user)
+                response = await super().json(system, user, max_output_tokens=max_output_tokens)
                 self.completed.add(payload["paper"]["paper_id"])
                 self.active -= 1
                 return {key: response[key] for key in ("overview", "deep_analysis", "findings")}
@@ -63,7 +63,7 @@ def test_paper_reports_use_selected_execution_mode_and_all_finish_before_synthes
                 assert self.active == 0
                 assert self.completed == {item["paper_id"] for item in payload["summaries"]}
                 self.report_inputs = payload["summaries"]
-            return await super().json(system, user)
+            return await super().json(system, user, max_output_tokens=max_output_tokens)
 
     model = ReportModel()
     result = asyncio.run(ResearchPipeline(
@@ -276,12 +276,12 @@ def test_live_rejects_synthetic_model(tmp_path):
 @pytest.mark.parametrize("processing", ["serial", "concurrent"])
 def test_readable_progress_tracks_each_paper_and_preserves_failure(tmp_path, processing):
     class OneFailure(DemoLLM):
-        async def json(self, system, user):
+        async def json(self, system, user, *, max_output_tokens=None):
             payload = json.loads(user)
             if payload.get("task") == "summarize_paper" and payload["paper"]["paper_id"] == "demo:002":
                 return {"overview": "invalid fixture without analysis"}
             await asyncio.sleep(0)
-            return await super().json(system, user)
+            return await super().json(system, user, max_output_tokens=max_output_tokens)
 
     result = asyncio.run(ResearchPipeline(
         settings_for(tmp_path, processing=processing, llm_concurrency=1), llm=OneFailure(),

@@ -61,7 +61,7 @@ MOCK_API = r"""
   window.paperAgent = {
     info: async () => ({ version: 'fixture', api_version: 3, pid: 1, active_jobs: pending ? 1 : 0, data_root: 'fixture', config_path: 'fixture' }),
     config: async () => ({ provider: 'fixture', base_url: 'fixture', model: 'fixture-model', api_key_configured: true,
-      openalex_api_key_configured: false, thinking_enabled: false, http_proxy: '', default_top_k: 5,
+      openalex_api_key_configured: false, thinking_enabled: false, http_proxy: '', default_top_k: 3,
       default_execution_mode: 'auto', concurrency: 3, llm_timeout: 180, http_timeout: 30 }),
     saveConfig: async values => ({ ...await window.paperAgent.config(), ...values }),
     conversations: async () => [{ conversation_id: conversation.conversation_id, title: conversation.title,
@@ -114,11 +114,12 @@ def run():
 
             page.get_by_role('tab', name='研究', exact=True).click()
             paper_count = page.get_by_label('精选论文数量', exact=True)
+            expect('3' in paper_count.inner_text(), 'default paper count must be 3')
             paper_count.click()
             actual_counts = page.get_by_role('listbox').get_by_role('option').all_text_contents()
-            expect(actual_counts == ['3 篇论文', '5 篇论文', '8 篇论文'], f'preferred paper counts differ: {actual_counts!r}')
-            page.get_by_role('option', name='3 篇论文', exact=True).click()
-            expect('3' in paper_count.inner_text(), '3-paper selection failed')
+            expect(actual_counts == ['1 篇论文', '3 篇论文', '5 篇论文', '8 篇论文'], f'preferred paper counts differ: {actual_counts!r}')
+            page.get_by_role('option', name='1 篇论文', exact=True).click()
+            expect('1' in paper_count.inner_text(), '1-paper selection failed')
             paper_count.click()
             page.get_by_role('option', name='8 篇论文', exact=True).click()
             expect('8' in paper_count.inner_text(), '8-paper selection failed')

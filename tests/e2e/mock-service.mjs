@@ -160,7 +160,7 @@ const sseConnections = new Map();
 const token = randomBytes(48).toString('base64url');
 const publicConfig = { provider: 'fixture', base_url: 'http://127.0.0.1:9', model: 'fake-llm',
   api_key_configured: false, openalex_api_key_configured: false, thinking_enabled: false,
-  http_proxy: '', default_top_k: 5, default_execution_mode: 'auto', concurrency: 2,
+  http_proxy: '', default_top_k: 3, default_execution_mode: 'auto', concurrency: 2,
   llm_timeout: 60, http_timeout: 30 };
 
 function publicJob(job) {

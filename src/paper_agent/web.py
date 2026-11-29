@@ -708,7 +708,7 @@ class Workbench:
         if any(self.jobs.get(j, {}).get("status") in ACTIVE for j in session["job_ids"]):
             raise UIError("这个会话还有任务在运行，请先等待完成或停止任务。", 409)
         idea, query = values.get("idea", ""), values.get("query", "")
-        top_k, mode = values.get("top_k", 5), values.get("mode", "live")
+        top_k, mode = values.get("top_k", 3), values.get("mode", "live")
         execution = values.get("execution_mode", "auto")
         if not isinstance(idea, str) or not 3 <= len(idea.strip()) <= 12000:
             raise UIError("请输入 3 至 12000 字的研究问题。")

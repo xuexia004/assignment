@@ -43,7 +43,7 @@ def test_completed_label_without_fulltexts_is_not_success():
     row = evaluate_result(PipelineResult(idea="Agent memory", status="completed"))
     assert row["complete_success"] is False
     assert row["processing_success"] is False
-    assert row["missing_fulltext_count"] == 5
+    assert row["missing_fulltext_count"] == 3
 
 
 def test_complete_success_requires_online_sources_and_physical_model_requests(tmp_path):

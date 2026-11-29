@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { desktopApi } from '../services/desktopApi';
-import { isReadOnlyConversation, type Action, type Conversation, type ConversationSummary, type ExecutionMode, type Job, type Message, type PublicConfig, type ServiceInfo } from '../types/contracts';
+import { DEFAULT_PAPER_COUNT, isReadOnlyConversation, type Action, type Conversation, type ConversationSummary, type ExecutionMode, type Job, type Message, type PublicConfig, type ServiceInfo } from '../types/contracts';
 import { isJobActive, isJobFinished } from '../utils/status';
 import { requestedExecutionMode } from '../utils/researchBrief';
 
@@ -38,7 +38,7 @@ const initialState: WorkspaceState = {
   resultJob: null,
   action: 'research',
   executionMode: 'sequential',
-  topK: 5,
+  topK: DEFAULT_PAPER_COUNT,
   drafts: {},
   sending: false,
   error: null,
@@ -286,7 +286,11 @@ export const workspaceStore = {
   },
   newConversation(): void {
     selectionSequence += 1;
-    update({ conversationId: null, conversation: null, activeJob: null, resultJob: null, loadingConversation: false, action: 'research', error: null, notice: null });
+    update({
+      conversationId: null, conversation: null, activeJob: null, resultJob: null,
+      loadingConversation: false, action: 'research', error: null, notice: null,
+      topK: state.config?.default_top_k ?? DEFAULT_PAPER_COUNT,
+    });
   },
   async selectConversation(id: string): Promise<void> {
     if (!id || (state.conversationId === id && state.conversation && !state.loadingConversation)) return;

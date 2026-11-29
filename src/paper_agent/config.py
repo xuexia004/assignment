@@ -22,6 +22,7 @@ class Settings:
     selector_input_token_budget: int = 256000
     analysis_input_token_budget: int = 256000
     report_input_token_budget: int = 256000
+    report_output_token_budget: int = 8192
     max_fulltext_attempts: int = 0
     ranker: str = "semantic"
     llm_base_url: str = "https://api.deepseek.com"
@@ -34,7 +35,7 @@ class Settings:
     openalex_api_key: str = field(default="", repr=False)
     http_timeout: float = 30
     http_proxy: str = ""
-    top_k: int = 5
+    top_k: int = 3
     data_dir: Path = Path("data")
     pdf_dir: Path | None = None
     markdown_dir: Path | None = None
@@ -92,6 +93,7 @@ class Settings:
             selector_input_token_budget=int(os.getenv("PAPER_AGENT_SELECTOR_INPUT_TOKEN_BUDGET", "256000")),
             analysis_input_token_budget=int(os.getenv("PAPER_AGENT_ANALYSIS_INPUT_TOKEN_BUDGET", "256000")),
             report_input_token_budget=int(os.getenv("PAPER_AGENT_REPORT_INPUT_TOKEN_BUDGET", "256000")),
+            report_output_token_budget=int(os.getenv("PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET", "8192")),
             max_fulltext_attempts=int(os.getenv("PAPER_AGENT_MAX_FULLTEXT_ATTEMPTS", "0")),
             ranker=os.getenv("PAPER_AGENT_RANKER", "semantic"),
             llm_base_url=_preferred_env("LLM_BASE_URL", "DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/"),
@@ -105,7 +107,7 @@ class Settings:
             openalex_api_key=os.getenv("OPENALEX_API_KEY", ""),
             http_timeout=float(os.getenv("HTTP_TIMEOUT_SECONDS", "30")),
             http_proxy=os.getenv("PAPER_AGENT_HTTP_PROXY", ""),
-            top_k=int(os.getenv("PAPER_AGENT_TOP_K", "5")),
+            top_k=int(os.getenv("PAPER_AGENT_TOP_K", "3")),
             data_dir=Path(os.getenv("PAPER_AGENT_DATA_DIR", "data")).resolve(),
             pdf_dir=_optional_path("PAPER_AGENT_PDF_DIR"),
             markdown_dir=_optional_path("PAPER_AGENT_MARKDOWN_DIR"),
@@ -180,6 +182,7 @@ class Settings:
             self.llm_max_calls,
             self.llm_max_total_tokens,
             self.llm_max_output_tokens,
+            self.report_output_token_budget,
             self.llm_input_token_budget,
             self.max_pdf_bytes,
             self.download_timeout,

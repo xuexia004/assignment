@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, Check, ChevronDown } from 'lucide-react';
+import { PAPER_COUNT_OPTIONS } from '../../../types/contracts';
 
 export function PaperCountSelect({ value, disabled, onChange }: {
   value: number; disabled: boolean; onChange: (value: number) => void;
@@ -10,7 +11,8 @@ export function PaperCountSelect({ value, disabled, onChange }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const values = [3, 5, 8].includes(value) ? [3, 5, 8] : [value, 3, 5, 8];
+  const values = PAPER_COUNT_OPTIONS.some(count => count === value)
+    ? PAPER_COUNT_OPTIONS : [value, ...PAPER_COUNT_OPTIONS];
 
   const close = (restoreFocus = false) => {
     setOpen(false);

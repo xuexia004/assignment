@@ -225,7 +225,7 @@ class PipelineResult(Record):
     mode: Literal["demo", "live"] = "live"
     execution_mode: ResolvedExecutionMode = "sequential"
     requested_execution_mode: ExecutionMode | None = None
-    top_k: int = Field(default=5, ge=1, le=100)
+    top_k: int = Field(default=3, ge=1, le=100)
     papers: list[Paper] = Field(default_factory=list)
     selected_papers: list[Paper] = Field(default_factory=list)
     summaries: list[PaperSummary] = Field(default_factory=list)

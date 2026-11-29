@@ -1,3 +1,4 @@
+export { DEFAULT_PAPER_COUNT, PAPER_COUNT_OPTIONS } from '../../../../shared/contracts';
 export type {
   Action,
   Artifact,

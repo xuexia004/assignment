@@ -1,7 +1,8 @@
-"""Direct paper reports followed by one synthesis of the complete reports.
+"""Direct paper reports followed by a validated synthesis of complete reports.
 
 Full extracted Markdown is submitted in one paper-analysis call. Source scope is
-owned by the converter, not by model claims or literal-quotation matching.
+owned by the converter, not by model claims or literal-quotation matching. The
+synthesis stage has an independent output budget and one bounded repair attempt.
 """
 from __future__ import annotations
 
@@ -11,10 +12,10 @@ import json
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from paper_agent.config import Settings
 from paper_agent.llm_client import (
@@ -60,6 +61,16 @@ deep_analysis：完整的 Markdown 研究正文，自主组织内容，不设固
 findings：最多 3 条彼此不同的关键发现，使用简洁中文，便于研究简报直接展示。
 不要返回其他字段；论文 ID、来源范围和文件信息由系统维护。
 """
+
+
+def _string_list(value: Any) -> Any:
+    """Preserve a model's prose while normalizing a single item to a list."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return value
+
+
+_StringList = Annotated[list[str], BeforeValidator(_string_list)]
 
 
 class _PaperContent(BaseModel):
@@ -185,8 +196,16 @@ async def summarize_paper(
                            for finding in result.findings if finding.strip()]
     except LLMBudgetError:
         result.errors.append(_error("llm_budget", "summarize", paper.paper_id))
-    except (ValidationError, LLMOutputError):
-        result.errors.append(_error("invalid_model_output", "summarize", paper.paper_id))
+    except ValidationError as exc:
+        result.errors.append(_error(
+            "invalid_model_output", "summarize", paper.paper_id,
+            {"subreason": "schema_validation_failed", "fields": _schema_issues(exc)},
+        ))
+    except LLMOutputError as exc:
+        result.errors.append(_error(
+            "invalid_model_output", "summarize", paper.paper_id,
+            {"subreason": exc.reason},
+        ))
     except Exception as exc:
         result.errors.append(_error("llm_failed", "summarize", paper.paper_id,
                                     {"error_type": type(exc).__name__}))
@@ -197,7 +216,7 @@ async def generate_report(
     idea: str, summaries: list[PaperSummary], *, settings: Settings | None = None,
     llm: LLMClientProtocol | None = None,
 ) -> ResearchReport:
-    """Submit all complete paper-report bodies together in one synthesis call."""
+    """Submit complete paper reports together, with one bounded output repair."""
     settings = settings or Settings.from_env()
     settings.validate()
     result = ResearchReport(idea=idea)
@@ -243,14 +262,20 @@ async def generate_report(
         result.errors.append(_error("llm_configuration", "report"))
         return await _save_report(result, settings)
     try:
-        raw = await model.json(REPORT_SYSTEM, _json(payload))
-        content = _validate_report(raw, available)
-        result = ResearchReport(**content.model_dump(exclude={"references"}), idea=idea,
+        content = await _request_valid_report(model, payload, available, settings)
+        result = ResearchReport(**content.model_dump(), idea=idea,
                                 references=result.references, errors=result.errors)
     except LLMBudgetError:
         result.errors.append(_error("llm_budget", "report"))
-    except (ValidationError, LLMOutputError, _OutputProblem):
-        result.errors.append(_error("invalid_model_output", "report"))
+    except _OutputProblem as exc:
+        result.errors.append(_error("invalid_model_output", "report", details=exc.feedback()))
+    except ValidationError as exc:
+        result.errors.append(_error("invalid_model_output", "report", details={
+            "subreason": "schema_validation_failed", "fields": _schema_issues(exc),
+        }))
+    except LLMOutputError as exc:
+        result.errors.append(_error("invalid_model_output", "report",
+                                    details={"subreason": exc.reason}))
     except Exception as exc:
         result.errors.append(_error("llm_failed", "report", details={"error_type": type(exc).__name__}))
     return await _save_report(result, settings)
@@ -276,31 +301,28 @@ REPORT_SYSTEM = """你是 MCP 服务中的研究综合助手。请读完 summari
 overview：一段直接回应用户问题的综合判断。
 markdown：完整 Markdown 报告正文，标题和结构由你根据内容决定；不另附参考文献，
 系统会追加真实论文名列表。正文是主要交付，不要只写提纲。
-related_work、researched_questions、limitations、research_directions：字符串数组，
+related_work、researched_questions、limitations、research_directions：JSON 字符串数组，
 分别记录相关工作的联系、已研究的问题、学术局限和待验证方向，便于系统组织简报；
-按实际需要填写，不要求相同条数，不重复粘贴正文。
+即使只有一条也必须使用数组，按实际需要填写，不要求相同条数，不重复粘贴正文。
 comparison：比较记录数组，每条用 paper_ids（非空的真实 ID 数组）关联论文，
 其余字段可以根据比较内容自由选择，值写成可读中文。
-references：包含所有输入论文且不重复的 {paper_id,title} 数组，字段值必须与
-expected_references 一致，不增加其他参考文献或字段。
-paper_ids 和 references.paper_id 仅用于机器关联；不要把它们放进读者看到的正文。
+不要返回 references 字段；系统会根据 expected_references 追加真实论文名列表。
+paper_ids 仅用于机器关联；不要把它们放进读者看到的正文。
+若输入包含 repair_feedback，根据其中的安全诊断重新生成完整 JSON 对象，只修正
+指出的问题，不省略 markdown，也不改变有依据的结论。
 """
 
-class _ReportReference(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    paper_id: str
-    title: str
 
 class _ReportContent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     overview: str = Field(min_length=1)
     markdown: str = ""
-    related_work: list[str]
+    related_work: _StringList
     comparison: list[dict[str, Any]]
-    researched_questions: list[str]
-    limitations: list[str]
-    research_directions: list[str]
-    references: list[_ReportReference]
+    researched_questions: _StringList
+    limitations: _StringList
+    research_directions: _StringList
+
 
 class _OutputProblem(Exception):
     """A safe, field-level diagnosis used for one bounded repair request."""
@@ -312,7 +334,8 @@ class _OutputProblem(Exception):
         self.details = details or {}
 
     def feedback(self) -> dict[str, Any]:
-        return {"subreason": self.subreason, "message": self.message, "details": self.details}
+        return {"subreason": self.subreason, "message": self.message} | self.details
+
 
 def _unique(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value.strip()))
@@ -582,21 +605,6 @@ def _validate_report(raw: Any, available: dict[str, PaperSummary]) -> _ReportCon
         raise _OutputProblem("schema_validation_failed", "报告输出字段不符合严格 schema。",
                              {"fields": _schema_issues(exc)}) from None
     issues: list[dict[str, Any]] = []
-    ids = [reference.paper_id for reference in parsed.references]
-    expected = set(available)
-    if len(ids) != len(set(ids)):
-        issues.append({"subreason": "duplicate_reference_ids"})
-    if set(ids) != expected:
-        issues.append({
-            "subreason": "references_mismatch",
-            "expected_count": len(expected), "received_count": len(ids),
-            "missing_ids": sorted(expected - set(ids))[:8],
-            "unknown_ids": [_safe_machine_value(value) for value in sorted(set(ids) - expected)[:8]],
-        })
-    for reference in parsed.references:
-        summary = available.get(reference.paper_id)
-        if summary is not None and _normalize(reference.title).casefold() != _normalize(summary.title).casefold():
-            issues.append({"subreason": "reference_title_mismatch", "paper_id": reference.paper_id})
 
     def check_ids(value: Any, path: str) -> None:
         if isinstance(value, dict):
@@ -622,7 +630,7 @@ def _validate_report(raw: Any, available: dict[str, PaperSummary]) -> _ReportCon
     for index, row in enumerate(parsed.comparison):
         if "paper_ids" not in row and "paper_id" not in row:
             issues.append({"subreason": "comparison_row_missing_ids", "row_index": index})
-    check_ids(parsed.model_dump(exclude={"references"}), "output")
+    check_ids(parsed.model_dump(), "output")
     if len(available) >= 3 and (not parsed.comparison or not parsed.related_work or not parsed.research_directions):
         missing = [name for name, value in (
             ("comparison", parsed.comparison), ("related_work", parsed.related_work),
@@ -631,8 +639,35 @@ def _validate_report(raw: Any, available: dict[str, PaperSummary]) -> _ReportCon
         issues.append({"subreason": "multi_paper_sections_missing", "missing_sections": missing})
     if issues:
         raise _OutputProblem("report_validation_failed", "报告引用或结构未通过实际输入校验。",
-                             {"issues": issues[:8], "reference_count": len(ids)})
+                             {"issues": issues[:8]})
     return parsed
+
+
+async def _request_valid_report(
+    model: LLMClientProtocol, payload: dict[str, Any],
+    available: dict[str, PaperSummary], settings: Settings,
+) -> _ReportContent:
+    """Make one initial request and at most one feedback-guided repair."""
+    repair_feedback: dict[str, Any] | None = None
+    for attempt in range(1, 3):
+        request = payload if repair_feedback is None else payload | {
+            "repair_feedback": repair_feedback,
+        }
+        try:
+            raw = await model.json(
+                REPORT_SYSTEM, _json(request),
+                max_output_tokens=settings.report_output_token_budget,
+            )
+            return _validate_report(raw, available)
+        except _OutputProblem as exc:
+            if attempt == 2:
+                raise _OutputProblem(
+                    exc.subreason, exc.message,
+                    exc.details | {"repair_attempted": True, "failed_attempts": 2},
+                ) from None
+            repair_feedback = {"failed_attempt": attempt, "error": exc.feedback()}
+    raise AssertionError("Report request loop must return or raise")
+
 
 def _finding_core(text: str) -> str:
     without_citations = re.sub(r"[（(][^（）()]*\b[fe]\d+\b[^（）()]*[）)]", " ", text)

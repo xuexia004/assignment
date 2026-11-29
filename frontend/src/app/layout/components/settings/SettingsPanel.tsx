@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { Check, Eye, EyeOff, FolderOpen, LoaderCircle, LockKeyhole, Monitor, Moon, Save, ShieldCheck, Sun, Trash2 } from 'lucide-react';
-import type { ConfigUpdate, PublicConfig } from '../../../types/contracts';
+import { DEFAULT_PAPER_COUNT, PAPER_COUNT_OPTIONS, type ConfigUpdate, type PublicConfig } from '../../../types/contracts';
 import { desktopApi } from '../../../services/desktopApi';
 import { useWorkspaceState, workspaceStore } from '../../../stores/workspaceStore';
 import { layoutStore, useLayoutState } from '../../stores/layoutStore';
@@ -18,7 +18,7 @@ export function SettingsPanel() {
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com');
   const [model, setModel] = useState('deepseek-flash');
   const [proxy, setProxy] = useState('');
-  const [topK, setTopK] = useState(5);
+  const [topK, setTopK] = useState(DEFAULT_PAPER_COUNT);
   const [concurrency, setConcurrency] = useState(3);
   const [llmTimeout, setLlmTimeout] = useState(180);
   const [httpTimeout, setHttpTimeout] = useState(30);
@@ -114,7 +114,10 @@ export function SettingsPanel() {
         <label className="field"><span>HTTP Proxy</span><input value={proxy} onChange={event => setProxy(event.target.value)} placeholder="留空表示不使用代理" autoComplete="url"/></label>
         <label className="toggle-field"><span><strong>思考模式</strong><small>按服务端模型配置启用。</small></span><input type="checkbox" checked={thinking} onChange={event => setThinking(event.target.checked)}/></label>
         <div className="settings-grid">
-          <label className="field"><span>默认精选论文</span><select aria-label="默认精选论文数量" value={topK} onChange={event => setTopK(Number(event.target.value))}>{![3, 5, 8].includes(topK) && <option value={topK}>其他 {topK} 篇</option>}<option value={3}>3 篇</option><option value={5}>5 篇</option><option value={8}>8 篇</option></select></label>
+          <label className="field"><span>默认精选论文</span><select aria-label="默认精选论文数量" value={topK} onChange={event => setTopK(Number(event.target.value))}>
+            {!PAPER_COUNT_OPTIONS.some(count => count === topK) && <option value={topK}>其他 {topK} 篇</option>}
+            {PAPER_COUNT_OPTIONS.map(count => <option key={count} value={count}>{count} 篇</option>)}
+          </select></label>
           <label className="field"><span>并发数</span><input type="number" min={1} max={8} value={concurrency} onChange={event => setConcurrency(Number(event.target.value))}/></label>
           <label className="field"><span>模型超时（秒）</span><input type="number" min={5} max={600} value={llmTimeout} onChange={event => setLlmTimeout(Number(event.target.value))}/></label>
           <label className="field"><span>HTTP 超时（秒）</span><input type="number" min={5} max={300} value={httpTimeout} onChange={event => setHttpTimeout(Number(event.target.value))}/></label>

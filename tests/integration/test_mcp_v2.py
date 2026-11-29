@@ -154,7 +154,8 @@ def test_environment_forwards_budgets_and_cache_policy(tmp_path):
     config = Settings(output_dir=tmp_path / "runs", data_dir=tmp_path / "files", cache_mode="off",
                       llm_max_calls=7, processing="concurrent", download_concurrency=2,
                       merged_candidate_limit=30, selector_input_token_budget=48000,
-                      report_input_token_budget=64000, max_fulltext_attempts=30)
+                      report_input_token_budget=64000, report_output_token_budget=9000,
+                      max_fulltext_attempts=30)
     env = server_environment(config)
     assert env["LLM_MAX_CALLS"] == "7"
     assert env["PAPER_AGENT_CACHE_MODE"] == "off"
@@ -164,5 +165,6 @@ def test_environment_forwards_budgets_and_cache_policy(tmp_path):
     assert env["PAPER_AGENT_SELECTOR_INPUT_TOKEN_BUDGET"] == "48000"
     assert env["PAPER_AGENT_ANALYSIS_INPUT_TOKEN_BUDGET"] == "256000"
     assert env["PAPER_AGENT_REPORT_INPUT_TOKEN_BUDGET"] == "64000"
+    assert env["PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET"] == "9000"
     assert env["PAPER_AGENT_MAX_FULLTEXT_ATTEMPTS"] == "30"
     assert env["PAPER_AGENT_DOWNLOAD_CANDIDATE_TIMEOUT"] == "45.0"

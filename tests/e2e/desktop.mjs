@@ -52,6 +52,7 @@ try {
   await parallelSwitch.uncheck();
   report.checks.push('parallel-switch-visible-keyboard-operable-and-off-by-default');
   const paperCount = page.getByRole('button', { name: '精选论文数量', exact: true });
+  await expect(paperCount).toContainText('3');
   await paperCount.focus();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('listbox', { name: '精选论文数量选项' })).toBeVisible();
@@ -59,6 +60,10 @@ try {
   await page.keyboard.press('Enter');
   await expect(paperCount).toContainText('8');
   await expect(paperCount).toBeFocused();
+  await paperCount.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await expect(paperCount).toContainText('1');
   await paperCount.click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);
@@ -84,7 +89,8 @@ try {
     menu: Menu.getApplicationMenu(), visible: BrowserWindow.getAllWindows()[0].isMenuBarVisible(),
   }));
   assert.equal(nativeMenu.menu, null);
-  assert.equal(nativeMenu.visible, false);
+  // macOS keeps the system menu bar visible even when the application menu is null.
+  assert.equal(nativeMenu.visible, process.platform === 'darwin');
   assert.equal(await page.locator('.dock-tab').count(), 1);
   assert.match(await page.locator('.dock-tab').first().innerText(), /论文/);
   report.checks.push('native-menu-removed-default-papers-only');
@@ -272,6 +278,27 @@ try {
   report.result_status = finished.status;
   report.event_count = finished.events.length;
   report.artifact_count = finished.artifacts.length;
+  const runTimeline = page.locator('details.run-timeline');
+  await expect(runTimeline).toBeVisible();
+  const timelineItems = page.locator('.run-timeline-item');
+  await expect.poll(() => page.locator('.run-timeline-event').count(), { timeout: 15_000 }).toBe(finished.events.length);
+  assert.ok(await timelineItems.count() > 3);
+  assert.equal(await runTimeline.evaluate(element => element.open), true);
+  assert.equal(await page.locator('.run-timeline-meta, .run-timeline-event > time').count(), 0);
+  assert.doesNotMatch(await runTimeline.innerText(), /\d+ 个步骤|\d+ 条记录/);
+  const headerBottoms = await page.evaluate(() => ({
+    conversation: document.querySelector('.conversation-header').getBoundingClientRect().bottom,
+    dock: document.querySelector('.dock-header').getBoundingClientRect().bottom,
+  }));
+  assert.ok(Math.abs(headerBottoms.conversation - headerBottoms.dock) < 1, 'conversation and dock divider must share the same y position');
+  const paperTimelineItem = timelineItems.filter({ hasText: '下载与转换论文' }).first();
+  await paperTimelineItem.locator(':scope > summary').click();
+  await expect(paperTimelineItem.locator('.run-timeline-event').first()).toBeVisible();
+  await runTimeline.locator(':scope > summary').click();
+  await expect(page.locator('.run-timeline-list')).not.toBeVisible();
+  await runTimeline.locator(':scope > summary').click();
+  await expect(page.locator('.run-timeline-list')).toBeVisible();
+  report.checks.push('compact-lossless-timeline-without-time-or-count-and-aligned-dock-divider');
   await page.evaluate(id => new Promise((resolve, reject) => {
     let timer;
     const off = window.paperAgent.subscribeJob(id, 0, value => {

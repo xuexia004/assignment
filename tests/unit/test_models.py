@@ -35,7 +35,7 @@ def test_pipeline_contract_roundtrip_and_independent_defaults():
     )
     restored = PipelineResult.model_validate_json(result.model_dump_json())
     assert restored == result
-    assert restored.top_k == 5
+    assert restored.top_k == 3
     assert restored.summaries[0].summary_scope == "partial_fulltext"
 
 

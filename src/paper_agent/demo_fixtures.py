@@ -91,7 +91,9 @@ class DemoLLM:
     async def text(self, system: str, user: str) -> str:
         return json.dumps(await self.json(system, user), ensure_ascii=False)
 
-    async def json(self, system: str, user: str) -> dict:
+    async def json(
+        self, system: str, user: str, *, max_output_tokens: int | None = None,
+    ) -> dict:
         payload = json.loads(user)
         task = payload.get("task", "selector" if "candidates" in payload else "query")
         self.usage.logical_calls += 1
@@ -116,8 +118,6 @@ class DemoLLM:
                 "researched_questions": ["Are interfaces and page evidence preserved?"],
                 "limitations": ["No real model, empirical results or performance claim."],
                 "research_directions": ["Configure a real model and independently verify evidence."],
-                "references": [{"paper_id": summary["paper_id"], "title": summary["title"]}
-                               for summary in summaries],
             }
         return {"queries": ["agent memory experience reuse token cost"]}
 

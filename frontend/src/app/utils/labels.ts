@@ -195,7 +195,23 @@ export function paperStatusLabel(status?: string): string {
   return paperStatuses[status] ?? `未知状态（${status}）`;
 }
 
-export function errorLabel(item: { code?: string | null; message?: string | null }): string {
+const modelOutputReasons: Record<string, string> = {
+  output_truncated: '输出达到长度上限，正文未完成',
+  json_parse_failed: '返回内容不是完整 JSON',
+  missing_json_text: '响应中没有 JSON 正文',
+  schema_validation_failed: '返回字段的类型或结构不符合约定',
+  report_validation_failed: '正文引用或比较结构未通过校验',
+  not_object: '返回值不是 JSON 对象',
+};
+
+export function errorLabel(item: {
+  code?: string | null; message?: string | null; details?: Record<string, unknown>;
+}): string {
+  if (item.code === 'invalid_model_output') {
+    const subreason = item.details?.subreason;
+    const detail = typeof subreason === 'string' ? modelOutputReasons[subreason] : undefined;
+    return detail ? `${errors.invalid_model_output}（${detail}）` : errors.invalid_model_output;
+  }
   if (item.code && errors[item.code]) return errors[item.code];
   return item.message?.trim() || '任务失败。';
 }
