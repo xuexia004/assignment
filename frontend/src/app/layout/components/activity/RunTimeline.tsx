@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Activity, BookOpen, ChevronDown, CircleAlert, Clock3, Download, FileText, ListFilter, LoaderCircle, ScanSearch, Search, Wrench } from 'lucide-react';
 import type { EventItem, Job } from '../../../types/contracts';
-import { buildRunTimeline, timelineEventAction, timelineEventDetails, timelineEventMessage, type RunTimelineItem, type RunTimelineTone } from '../../../utils/runTimeline';
+import { buildRunTimeline, runAgentInfo, timelineEventAction, timelineEventDetails, timelineEventMessage, timelineEventRows, type RunAgent, type RunTimelineItem, type RunTimelineTone } from '../../../utils/runTimeline';
 import { redactSensitiveData } from '../../../utils/redactSensitive';
 
 const toneLabels: Record<RunTimelineTone, string> = {
@@ -21,6 +21,27 @@ function TimelineIcon({ item }: { item: RunTimelineItem }) {
   return <Clock3 size={14}/>;
 }
 
+function AgentBadge({ agent, withDuty = false }: { agent: RunAgent; withDuty?: boolean }) {
+  const info = runAgentInfo[agent];
+  return <span className={`run-agent-badge agent-${agent}`} title={`${info.name} · ${info.responsibility}`}>
+    <span>{info.name}</span>
+    {withDuty && <small>{info.responsibility}</small>}
+  </span>;
+}
+
+type FlowAgent = Exclude<RunAgent, 'main'>;
+
+function AgentRoleFlow({ agents }: { agents: FlowAgent[] }) {
+  if (!agents.length) return null;
+  const label = agents.map(agent => {
+    const info = runAgentInfo[agent];
+    return `${info.name} ${info.responsibility}`;
+  }).join('，');
+  return <span className="run-agent-flow" aria-label={`已触发 Agent：${label}`}>
+    {agents.map(agent => <AgentBadge agent={agent} withDuty key={agent}/>)}
+  </span>;
+}
+
 function SafeJson({ value }: { value: unknown }) {
   return <pre>{JSON.stringify(redactSensitiveData(value), null, 2)}</pre>;
 }
@@ -38,10 +59,12 @@ function TimelineEvent({ event }: { event: EventItem }) {
 export function RunTimeline({ job, active = false }: { job: Job; active?: boolean }) {
   const events = job.events ?? [];
   const toolCalls = job.result?.tool_calls ?? [];
-  const items = useMemo(() => buildRunTimeline(events, toolCalls, job.updated_at, active), [events, toolCalls, job.updated_at, active]);
+  const items = useMemo(() => buildRunTimeline(events, toolCalls, job.updated_at, active, job.result)
+    .filter(item => !item.hidden), [events, toolCalls, job.updated_at, active, job.result]);
+  const flowAgents = useMemo<FlowAgent[]>(() => (['selector', 'research'] as const)
+    .filter(agent => items.some(item => item.agent === agent)), [items]);
   const [traceOpen, setTraceOpen] = useState(true);
   const [openOverrides, setOpenOverrides] = useState<Record<string, boolean>>({});
-  const currentId = active ? ([...items].reverse().find(item => item.tone === 'running' || item.tone === 'pending') ?? items.at(-1))?.id : '';
 
   return <section className={`run-timeline-shell ${active ? 'is-active' : 'is-history'}`} aria-label="执行时间线">
     <details className="run-timeline" open={traceOpen} onToggle={event => setTraceOpen(event.currentTarget.open)}>
@@ -49,13 +72,17 @@ export function RunTimeline({ job, active = false }: { job: Job; active?: boolea
         {active ? <LoaderCircle size={15} className="spin"/> : <Activity size={15}/>}
         <span className="run-timeline-overview-copy">
           <strong>{active ? '正在执行研究流程' : '执行了研究流程'}</strong>
+          <AgentRoleFlow agents={flowAgents}/>
         </span>
         <ChevronDown size={13} className="run-timeline-overview-chevron"/>
       </summary>
       {items.length ? <ol className="run-timeline-list" role={active ? 'log' : undefined} aria-live={active ? 'polite' : 'off'} aria-relevant="additions text">
         {items.map(item => {
-          const isOpen = openOverrides[item.id] ?? (active && item.id === currentId);
-          return <li className={`run-timeline-slot tone-${item.tone}`} key={item.id}>
+          if (item.paragraph) return <li className="run-timeline-paragraph-slot" key={item.id}>
+            <p className="run-timeline-paragraph">{item.paragraph}</p>
+          </li>;
+          const isOpen = openOverrides[item.id] ?? false;
+          return <li className={`run-timeline-slot tone-${item.tone}`} key={item.id} data-agent={item.agent}>
             <details className="run-timeline-item" open={isOpen} onToggle={event => {
               const open = event.currentTarget.open;
               if (open !== isOpen) setOpenOverrides(previous => ({ ...previous, [item.id]: open }));
@@ -63,6 +90,7 @@ export function RunTimeline({ job, active = false }: { job: Job; active?: boolea
               <summary>
                 <span className="run-timeline-marker"><TimelineIcon item={item}/></span>
                 <span className="run-timeline-copy">
+                  {item.agent && <AgentBadge agent={item.agent}/>}
                   <strong>{item.title}</strong>
                   {toneLabels[item.tone] && <span className={`run-timeline-status tone-${item.tone}`}>{toneLabels[item.tone]}</span>}
                   <span className="run-timeline-summary">{item.summary}</span>
@@ -79,10 +107,11 @@ export function RunTimeline({ job, active = false }: { job: Job; active?: boolea
                   <summary>查看工具参数</summary><SafeJson value={item.toolCall.arguments}/>
                 </details>}
                 {item.events.length > 0 && <ol className="run-timeline-events" aria-label={`${item.title}的 ${item.events.length} 条原始事件`}>
-                  {item.events.map(event => <TimelineEvent event={event} key={`${item.id}:${event.seq}`}/>) }
+                  {timelineEventRows(item.events).map(({ key, event }) => <TimelineEvent event={event} key={`${item.id}:${key}`}/>) }
                 </ol>}
               </div>
             </details>
+            {item.narrative && <p className="run-batch-narrative">{item.narrative}</p>}
           </li>;
         })}
       </ol> : <p className="run-timeline-empty">正在等待服务端记录任务事件…</p>}

@@ -187,6 +187,29 @@ def test_partial_documents_do_not_complete(tmp_path):
     assert result.metrics["replacement_attempts"] == []
 
 
+def test_readable_report_is_not_zero_when_strict_validation_has_gaps(tmp_path):
+    async def scenario():
+        settings = settings_for(tmp_path)
+        pipeline = ResearchPipeline(settings)
+        run = await pipeline.search_papers("agent memory", 3)
+        run = await pipeline.select_top_k_papers(run.run_id)
+        run = await pipeline.prepare_fulltexts(run.run_id)
+        run = await pipeline.summarize_selected_papers(run.run_id)
+        run.summaries[0].summary_scope = "partial_fulltext"
+        pipeline.store.save(run)
+        result = await pipeline.generate_research_report(run.run_id)
+        assert result.metrics["report_valid"] is False
+        assert result.report.overview.strip()
+        assert next(item for item in result.timings if item.stage == "report").success_count == 1
+        trace = [json.loads(line) for line in (settings.output_dir / result.run_id / "trace.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+        report_stage = next(item for item in trace if item.get("stage") == "report")
+        assert report_stage["message"] == "综合报告阶段结束，已生成 1 份可读报告。"
+        assert "可用结果 0 项" not in report_stage["message"]
+
+    asyncio.run(scenario())
+
+
 def test_pdf_replacement_follows_rank_without_preferring_url_or_target(tmp_path):
     attempted = []
 

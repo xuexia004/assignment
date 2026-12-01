@@ -106,13 +106,18 @@ const result = (scenario, deliveryStatus, researchBrief, errors = []) => ({
   papers: deliveryStatus === 'no_result' ? [unavailablePaper] : deliveryStatus === 'preliminary_notes' ? [paper, unavailablePaper] : [paper],
   selected_papers: deliveryStatus === 'no_result' ? [] : [paper],
   summaries: deliveryStatus === 'no_result' ? [] : [summary],
-  report: deliveryStatus === 'no_result' ? null : { markdown: '# Fixture report', report_artifact_id: reportArtifact.artifact_id },
+  report: deliveryStatus === 'no_result' ? null : {
+    overview: 'Fixture synthesis.', markdown: '# Fixture report', report_artifact_id: reportArtifact.artifact_id,
+  },
   source_counts: { mock: 1 }, metrics: { synthetic: true, fake_llm: true }, errors,
   timings: [{ stage: 'search', duration_seconds: 1 }, { stage: 'total', duration_seconds: 5 }], tool_calls: [],
 });
 function events(messages) {
-  return messages.map((message, index) => ({ seq: index + 1, timestamp: `2026-10-27T00:00:0${index}Z`,
-    kind: message.includes('invalid_model_output') ? 'error' : 'status', message, stage: 'fixture' }));
+  return messages.map((message, index) => {
+    const base = { seq: index + 1, timestamp: `2026-10-27T00:00:0${index}Z` };
+    if (typeof message === 'object') return { ...base, ...message };
+    return { ...base, kind: message.includes('invalid_model_output') ? 'error' : 'status', message, stage: 'fixture' };
+  });
 }
 function makeJob(scenario, deliveryStatus, researchBrief, eventMessages, errors = []) {
   const jobId = `job_${scenario}`;
@@ -128,10 +133,29 @@ function makeJob(scenario, deliveryStatus, researchBrief, eventMessages, errors 
 
 const jobs = new Map();
 jobs.set('success', makeJob('success', 'result', brief(3),
-  ['Fixture started', 'Fixture completed with three supported findings']));
+  ['Fixture started',
+    { kind: 'progress', stage: '', message: '调用 MCP 工具：run_research_pipeline', data: {} },
+    { kind: 'trace', stage: 'selector', message: '模型筛选完成', data: { event: 'finish', agent: 'llm_selector', status: 'selection_ready', selected_ids: ['paper_1'] } },
+    { kind: 'trace', stage: 'fulltext_paper', message: '正在下载《Deterministic fixture paper》，已等待 75 秒。',
+      data: { event: 'waiting', step: 'download', paper_id: 'paper_1', title: 'Deterministic fixture paper', elapsed_seconds: 75 } },
+    { kind: 'trace', stage: 'fulltext_paper', message: '正在下载《Deterministic fixture paper》，已等待 90 秒。',
+      data: { event: 'waiting', step: 'download', paper_id: 'paper_1', title: 'Deterministic fixture paper', elapsed_seconds: 90 } },
+    { kind: 'trace', stage: 'fulltext_paper', message: '《Deterministic fixture paper》全文处理完成。',
+      data: { event: 'finish', step: 'fulltext', paper_id: 'paper_1', title: 'Deterministic fixture paper', status: 'converted', complete: true, error_codes: [] } },
+    { kind: 'trace', stage: 'fulltexts', message: '全文处理阶段结束，可用结果 1 项。',
+      data: { status: 'fulltexts_ready', success_count: 1, timing: { duration_seconds: 1.2 } } },
+    { kind: 'trace', stage: 'research_summarize', message: '单篇论文分析完成', data: { event: 'finish', agent: 'llm_research_analyst', paper_id: 'paper_1', status: 'completed' } },
+    { kind: 'trace', stage: 'research_report', message: '综合研究报告已生成', data: { event: 'finish', agent: 'llm_research_analyst', status: 'completed' } },
+    { kind: 'progress', stage: '', message: '状态=completed，run_id=run_success', data: {} },
+    { kind: 'execution_record', stage: '', message: '研究执行记录已保存。', data: { status: 'completed', delivery_status: 'result', errors: [] } },
+    'Fixture completed with three supported findings']));
 jobs.set('partial', makeJob('partial', 'preliminary_notes', brief(1, [{
   description: 'One fixture paper was unavailable.', impact: 'Coverage remains partial.', paper_ids: ['paper_unavailable'],
-}]), ['Fixture started', 'invalid_model_output: temporary fixture failure', 'Fixture retained reliable partial material'],
+}]), ['Fixture started', 'invalid_model_output: temporary fixture failure',
+  { kind: 'progress', stage: '', message: '状态=partial，run_id=run_partial', data: {} },
+  { kind: 'execution_record', stage: '', message: '当前交付为初步研究笔记，证据或覆盖仍有缺口，请结合限制说明阅读。',
+    data: { status: 'partial_success', delivery_status: 'preliminary_notes', errors: [] } },
+  'Fixture retained reliable partial material'],
 [{ code: 'fulltext_unavailable', stage: 'fulltext', message: 'One fixture paper was unavailable.', retryable: false }]));
 jobs.set('no_result', makeJob('no_result', 'no_result', {
   findings: [], key_papers: [], next_step: { action: 'Provide readable source PDFs.', rationale: 'No reliable fixture evidence.' },

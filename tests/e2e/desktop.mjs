@@ -281,7 +281,9 @@ try {
   const runTimeline = page.locator('details.run-timeline');
   await expect(runTimeline).toBeVisible();
   const timelineItems = page.locator('.run-timeline-item');
-  await expect.poll(() => page.locator('.run-timeline-event').count(), { timeout: 15_000 }).toBe(finished.events.length);
+  const eventRowsExpected = finished.events.filter(event => event.kind !== 'execution_record'
+    && !(event.kind === 'progress' && !/^调用 MCP 工具：/.test(event.message ?? event.data?.message ?? ''))).length;
+  await expect.poll(() => page.locator('.run-timeline-event').count(), { timeout: 15_000 }).toBe(eventRowsExpected);
   assert.ok(await timelineItems.count() > 3);
   assert.equal(await runTimeline.evaluate(element => element.open), true);
   assert.equal(await page.locator('.run-timeline-meta, .run-timeline-event > time').count(), 0);

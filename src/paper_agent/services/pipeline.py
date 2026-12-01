@@ -212,9 +212,13 @@ class ResearchPipeline:
         run.metrics["completed_stages"].append(stage)
         label = {"search": "检索", "selection": "论文筛选", "fulltexts": "全文处理",
                  "summarize": "单篇分析", "report": "综合报告"}.get(stage, stage)
+        # A readable report can coexist with coverage or validation gaps. Stage
+        # success counts usable outputs; report_valid remains the strict metric.
+        message = ("综合报告阶段结束，已生成 1 份可读报告。" if successes else
+                   "综合报告阶段结束，未形成可读报告。") if stage == "report" else (
+                       f"{label}阶段结束，可用结果 {successes} 项。")
         self.store.event(run.run_id, stage, status=run.status, timing=timing.model_dump(),
-                         message=f"{label}阶段结束，可用结果 {successes} 项。",
-                         llm_usage=usage)
+                         message=message, llm_usage=usage)
         self.store.save(run)
         return run
 
@@ -1044,7 +1048,7 @@ class ResearchPipeline:
                                       "综合报告已生成，但仍有分析缺口，已保留可用笔记。" if has_body else
                                       f"综合报告未形成可读正文，已保留 {available_count} 份可用笔记，请查看执行记录。"),
                              error_codes=[error.code for error in run.errors if error.stage == "report"])
-            return self._finish(run, "report", start, before, successes=int(report_valid))
+            return self._finish(run, "report", start, before, successes=int(has_body))
 
     async def run_research_pipeline(self, idea: str, k: int = 5, query: str = "",
                                     papers: list[Paper] | None = None) -> PipelineResult:
