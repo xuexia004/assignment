@@ -109,12 +109,18 @@ class DemoLLM:
             report.pop("evidence")
             return report
         if task == "generate_research_report":
+            from paper_agent.agents.research_agent import NARRATIVE_REPORT_SYSTEM
+
             summaries = payload["summaries"]
             ids = [summary["paper_id"] for summary in summaries]
             return {
+                **({} if system == NARRATIVE_REPORT_SYSTEM else {"references": payload["expected_references"]}),
                 "overview": "DEMO ONLY: synthetic papers and injected model responses.",
                 "related_work": ["Fixture workflow integration; not a literature review."],
-                "comparison": [{"paper_ids": ids, "scope": "synthetic fixtures only"}],
+                "comparison": [{"paper_ids": ids, "scope": "synthetic fixtures only",
+                                "method": "Synthetic workflow integration only.",
+                                "evidence": "Labeled offline fixture; no empirical evidence.",
+                                "limitations": "Does not establish real model quality or speed."}],
                 "researched_questions": ["Are interfaces and page evidence preserved?"],
                 "limitations": ["No real model, empirical results or performance claim."],
                 "research_directions": ["Configure a real model and independently verify evidence."],
