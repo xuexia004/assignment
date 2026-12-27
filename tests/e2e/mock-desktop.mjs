@@ -218,7 +218,7 @@ try {
   report.checks.push('renderer-reload-restores-jobs-without-resubmitting');
 
   if (report.ui_checks_requested) {
-    await runMockUiChecks(page, jobs);
+    await runMockUiChecks(page, jobs, process.env.PAPER_AGENT_AGENT_UI_SCREENSHOT || '');
     report.checks.push('integrated-mock-ui-reading-views-pdf-controls-and-task-metrics');
   }
   assert.deepEqual(rendererErrors, []);

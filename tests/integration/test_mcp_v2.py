@@ -98,7 +98,7 @@ def test_section_analysis_completes_via_main_agent_and_real_mcp(tmp_path, monkey
     assert result["metrics"]["physical_llm_requests"] == 0
 
 
-@pytest.mark.parametrize("report_strategy", ["legacy", "structured"])
+@pytest.mark.parametrize("report_strategy", ["legacy", "structured", "narrative"])
 def test_layout_pdf_to_whole_paper_notes_and_report_via_main_agent_mcp(tmp_path, report_strategy):
     from paper_agent.services.pdf_converter import convert_pdf
 
@@ -122,7 +122,11 @@ def test_layout_pdf_to_whole_paper_notes_and_report_via_main_agent_mcp(tmp_path,
                for p in result["papers"] if p["paper_id"] in analyzed)
     assert result["metrics"]["analysis_strategy"] == "direct_paper_reports"
     assert result["metrics"]["report_generation"]["strategy"] == report_strategy
+    assert result["metrics"]["report_generation"]["llm_calls"] == 1
+    assert result["metrics"]["report_generation"]["repair_count"] == 0
     assert result["metrics"]["experiment"]["config"]["report_strategy"] == report_strategy
+    assert result["metrics"]["report_valid"] is True
+    assert {ref["paper_id"] for ref in result["report"]["references"]} == analyzed
     assert all(a["llm_calls"] == 1 for a in result["metrics"]["paper_analysis"].values())
     assert all(a["source_parser"] == "pymupdf4llm.layout" for a in result["metrics"]["paper_analysis"].values())
     assert Path(result["report"]["report_path"]).is_file()
@@ -283,8 +287,8 @@ def test_environment_forwards_budgets_and_cache_policy(tmp_path):
     config = Settings(output_dir=tmp_path / "runs", data_dir=tmp_path / "files", cache_mode="off",
                       llm_max_calls=7, processing="concurrent", download_concurrency=2,
                       merged_candidate_limit=30, selector_input_token_budget=48000,
-                      report_input_token_budget=64000, max_fulltext_attempts=30, fulltext_timeout=45,
-                      report_strategy="structured")
+                      report_input_token_budget=64000, report_output_token_budget=9000,
+                      max_fulltext_attempts=30, fulltext_timeout=45, report_strategy="structured")
     env = server_environment(config)
     assert env["LLM_MAX_CALLS"] == "7"
     assert env["PAPER_AGENT_CACHE_MODE"] == "off"
@@ -298,6 +302,7 @@ def test_environment_forwards_budgets_and_cache_policy(tmp_path):
     assert env["PAPER_AGENT_VALUE_RANKING_ENABLED"] == "False"
     assert env["PAPER_AGENT_CROSS_ENCODER_ENABLED"] == "False"
     assert env["PAPER_AGENT_REPORT_INPUT_TOKEN_BUDGET"] == "64000"
+    assert env["PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET"] == "9000"
     assert env["PAPER_AGENT_MAX_FULLTEXT_ATTEMPTS"] == "30"
     assert env["PAPER_AGENT_CROSSREF_ENABLED"] == "True"
     assert env["PAPER_AGENT_FULLTEXT_TIMEOUT"] == "45"

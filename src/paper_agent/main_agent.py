@@ -91,6 +91,7 @@ def server_environment(settings: Settings) -> dict[str, str]:
         "paper_analysis_strategy": "PAPER_AGENT_PAPER_ANALYSIS_STRATEGY",
         "report_strategy": "PAPER_AGENT_REPORT_STRATEGY",
         "report_input_token_budget": "PAPER_AGENT_REPORT_INPUT_TOKEN_BUDGET",
+        "report_output_token_budget": "PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET",
         "max_fulltext_attempts": "PAPER_AGENT_MAX_FULLTEXT_ATTEMPTS",
         "fulltext_timeout": "PAPER_AGENT_FULLTEXT_TIMEOUT",
         "pdf_parser": "PAPER_AGENT_PDF_PARSER",

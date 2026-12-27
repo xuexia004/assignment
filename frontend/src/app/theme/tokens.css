@@ -41,6 +41,9 @@
   --warning-ink: #7c552f;
   --warning-wash: #f8f0e4;
   --warning-line: #e8d9c2;
+  --agent-research-ink: #59657b;
+  --agent-research-wash: #eceef4;
+  --agent-research-line: #d9ddea;
   --danger: #9f4b3d;
   --danger-wash: #f8ece9;
   --danger-line: #e8d0ca;
@@ -134,6 +137,9 @@
     --warning-ink: #dfb37a;
     --warning-wash: #30261b;
     --warning-line: #4c3b28;
+    --agent-research-ink: #b6c2dd;
+    --agent-research-wash: #242936;
+    --agent-research-line: #3a4051;
     --danger: #e09280;
     --danger-wash: #33211e;
     --danger-line: #573430;

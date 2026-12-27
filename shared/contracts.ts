@@ -6,7 +6,10 @@ export type Status = ExecutionStatus | LegacyExecutionStatus | PipelineStageStat
 export type DeliveryStatus = 'result' | 'preliminary_notes' | 'no_result';
 export type ExecutionMode = 'auto' | 'parallel' | 'sequential';
 export type ResolvedExecutionMode = 'sequential' | 'concurrent';
-export type PreferredPaperCount = 3 | 5 | 8;
+export const DEFAULT_PAPER_COUNT = 3;
+export const PAPER_COUNT_OPTIONS = [1, 3, 5, 8] as const;
+export type PreferredPaperCount = typeof PAPER_COUNT_OPTIONS[number];
+export const REPORT_STRATEGIES = ['legacy', 'structured', 'narrative'] as const;
 export const RESEARCH_PROFILES = ['current', 'baseline', 'sources', 'ranking', 'layout', 'evidence', 'evidence_fast', 'grounded', 'enhanced', 'custom'] as const;
 export type ResearchProfile = typeof RESEARCH_PROFILES[number];
 export const RESEARCH_PROFILE_LABELS: Record<ResearchProfile, string> = {
@@ -24,7 +27,7 @@ export interface PublicConfig {
   cross_encoder_enabled?: boolean;
   pdf_parser?: 'legacy' | 'layout';
   paper_analysis_strategy?: 'direct' | 'sections' | 'evidence' | 'evidence_fast' | 'grounded';
-  report_strategy?: 'legacy' | 'structured';
+  report_strategy?: typeof REPORT_STRATEGIES[number];
   research_profile?: ResearchProfile;
   provider: string; base_url: string; model: string; api_key_configured: boolean;
   openalex_api_key_configured: boolean; thinking_enabled: boolean; http_proxy: string;

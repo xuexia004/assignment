@@ -81,14 +81,14 @@ def test_paper_reports_use_selected_execution_mode_and_all_finish_before_synthes
             self.completed = set()
             self.report_inputs = None
 
-        async def json(self, system, user):
+        async def json(self, system, user, *, max_output_tokens=None):
             payload = json.loads(user)
             if payload.get("task") == "summarize_paper":
                 self.active += 1
                 self.peak = max(self.peak, self.active)
                 # Scheduling fixture only, not an actual performance measurement.
                 await asyncio.sleep(.01)
-                response = await super().json(system, user)
+                response = await super().json(system, user, max_output_tokens=max_output_tokens)
                 self.completed.add(payload["paper"]["paper_id"])
                 self.active -= 1
                 return {key: response[key] for key in ("overview", "deep_analysis", "findings")}
@@ -96,7 +96,7 @@ def test_paper_reports_use_selected_execution_mode_and_all_finish_before_synthes
                 assert self.active == 0
                 assert self.completed == {item["paper_id"] for item in payload["summaries"]}
                 self.report_inputs = payload["summaries"]
-            return await super().json(system, user)
+            return await super().json(system, user, max_output_tokens=max_output_tokens)
 
     model = ReportModel()
     result = asyncio.run(ResearchPipeline(
@@ -243,6 +243,29 @@ def test_partial_documents_do_not_complete(tmp_path):
     assert len(result.metrics["attempted_paper_ids"]) == 3
     assert result.metrics["pdf_acquired_count"] == 3
     assert result.metrics["replacement_attempts"] == []
+
+
+def test_readable_report_is_not_zero_when_strict_validation_has_gaps(tmp_path):
+    async def scenario():
+        settings = settings_for(tmp_path)
+        pipeline = ResearchPipeline(settings)
+        run = await pipeline.search_papers("agent memory", 3)
+        run = await pipeline.select_top_k_papers(run.run_id)
+        run = await pipeline.prepare_fulltexts(run.run_id)
+        run = await pipeline.summarize_selected_papers(run.run_id)
+        run.summaries[0].summary_scope = "partial_fulltext"
+        pipeline.store.save(run)
+        result = await pipeline.generate_research_report(run.run_id)
+        assert result.metrics["report_valid"] is False
+        assert result.report.overview.strip()
+        assert next(item for item in result.timings if item.stage == "report").success_count == 1
+        trace = [json.loads(line) for line in (settings.output_dir / result.run_id / "trace.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+        report_stage = next(item for item in trace if item.get("stage") == "report")
+        assert report_stage["message"] == "综合报告阶段结束，已生成 1 份可读报告。"
+        assert "可用结果 0 项" not in report_stage["message"]
+
+    asyncio.run(scenario())
 
 
 def test_pdf_replacement_follows_rank_without_preferring_url_or_target(tmp_path):
@@ -452,12 +475,12 @@ def test_live_rejects_synthetic_model(tmp_path):
 @pytest.mark.parametrize("processing", ["serial", "concurrent"])
 def test_readable_progress_tracks_each_paper_and_preserves_failure(tmp_path, processing):
     class OneFailure(DemoLLM):
-        async def json(self, system, user):
+        async def json(self, system, user, *, max_output_tokens=None):
             payload = json.loads(user)
             if payload.get("task") == "summarize_paper" and payload["paper"]["paper_id"] == "demo:002":
                 return {"overview": "invalid fixture without analysis"}
             await asyncio.sleep(0)
-            return await super().json(system, user)
+            return await super().json(system, user, max_output_tokens=max_output_tokens)
 
     result = asyncio.run(ResearchPipeline(
         settings_for(tmp_path, processing=processing, llm_concurrency=1), llm=OneFailure(),

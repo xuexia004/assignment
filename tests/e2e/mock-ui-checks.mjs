@@ -21,12 +21,38 @@ async function executionLog(page) {
   return log;
 }
 
-export async function runMockUiChecks(page, jobs) {
+export async function runMockUiChecks(page, jobs, agentUiScreenshotPath = '') {
   await openScenario(page, 'success');
   await expect(page.getByText('Fixture finding 1', { exact: true })).toBeVisible();
   await expect(page.getByText('Fixture finding 3', { exact: true })).toBeVisible();
   await expect(page.locator('.research-brief .delivery-badge')).toHaveCount(0);
   await expect(page.getByText('Inspect fixture page two.', { exact: true })).toBeVisible();
+  const agentFlow = page.locator('.run-agent-flow').first();
+  await expect(agentFlow).toBeVisible();
+  await expect(agentFlow).not.toContainText('MainAgent');
+  await expect(agentFlow).toContainText('Selector');
+  await expect(agentFlow).toContainText('Research Analyst');
+  await expect(agentFlow.locator('.run-agent-badge')).toHaveCount(2);
+  await expect(agentFlow.locator('.run-agent-flow-arrow')).toHaveCount(0);
+  const successTimeline = page.locator('details.run-timeline').first();
+  if (!await successTimeline.evaluate(element => element.open)) await successTimeline.locator(':scope > summary').click();
+  await expect.poll(() => successTimeline.evaluate(element => element.open)).toBe(true);
+  await expect(successTimeline.locator('[data-agent="main"]')).toBeVisible();
+  await expect(successTimeline.locator('[data-agent="selector"]')).toBeVisible();
+  await expect(successTimeline.locator('[data-agent="research"]')).toHaveCount(2);
+  await expect(successTimeline.locator('.run-timeline-item').filter({ hasText: '任务状态' })).toHaveCount(1);
+  await expect(successTimeline.locator('.run-batch-narrative')).toContainText('已完成本批 1 篇论文的下载与 Markdown 转换');
+  const fulltextItem = successTimeline.locator('.run-timeline-item').filter({ hasText: '下载与转换论文' });
+  await fulltextItem.locator(':scope > summary').click();
+  await expect(fulltextItem.locator('.run-timeline-event').filter({ hasText: '正在下载' })).toHaveCount(1);
+  await expect(fulltextItem).toContainText('已等待 90 秒');
+  await expect(fulltextItem).not.toContainText('已等待 75 秒');
+  await expect(successTimeline.locator('.run-agent-presence')).toHaveCount(0);
+  await expect(successTimeline.locator('.run-timeline-paragraph').filter({ hasText: '研究报告已生成，可在下方阅读。' })).toBeVisible();
+  await expect(successTimeline.locator('.run-timeline-paragraph-slot .run-timeline-item')).toHaveCount(0);
+  await expect(successTimeline).not.toContainText('当前研究流程已完成');
+  await expect(successTimeline).not.toContainText('run_success');
+  if (agentUiScreenshotPath) await page.screenshot({ path: agentUiScreenshotPath, fullPage: true });
   const successLog = await executionLog(page);
   await successLog.locator(':scope > summary').click();
   assert.equal(await successLog.evaluate(element => element.open), true);
@@ -36,9 +62,14 @@ export async function runMockUiChecks(page, jobs) {
   await expect(page.getByText('Fixture finding 1', { exact: true })).toBeVisible();
   await expect(page.getByText('Fixture finding 2', { exact: true })).toHaveCount(0);
   await expect(page.locator('.brief-limitations')).toHaveCount(0);
+  const partialTimeline = page.locator('details.run-timeline').first();
+  await expect(partialTimeline.locator('.run-timeline-paragraph')).toContainText('研究报告已生成，可在下方阅读；内容基于当前可用材料，论文覆盖与证据限制见研究简报。');
+  await expect(partialTimeline).not.toContainText('当前研究流程部分完成');
+  await expect(partialTimeline).not.toContainText('run_partial');
   await executionLog(page);
 
   await openScenario(page, 'no_result');
+  await expect(page.locator('.run-agent-flow')).toHaveCount(0);
   await expect(page.locator('.research-brief .delivery-badge')).toHaveCount(0);
   await expect(page.getByText('Provide readable source PDFs.', { exact: true })).toBeVisible();
   await expect(page.getByText('Fixture finding 1', { exact: true })).toHaveCount(0);

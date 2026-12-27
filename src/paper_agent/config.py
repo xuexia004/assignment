@@ -10,6 +10,7 @@ from typing import Literal
 from dotenv import load_dotenv
 
 SELECTOR_CANDIDATE_LIMIT = 20
+REPORT_STRATEGIES = ("legacy", "structured", "narrative")
 _BASELINE_METHODS = dict(ranker="semantic", crossref_enabled=False, cross_encoder_enabled=False,
                          pdf_parser="legacy", paper_analysis_strategy="direct", value_ranking_enabled=False)
 RESEARCH_PROFILES = {
@@ -41,6 +42,7 @@ class Settings:
     paper_analysis_strategy: str = "direct"
     report_strategy: str = "structured"
     report_input_token_budget: int = 256000
+    report_output_token_budget: int = 8192
     max_fulltext_attempts: int = 0
     fulltext_timeout: float = 180.0
     pdf_parser: str = "layout"
@@ -58,7 +60,7 @@ class Settings:
     crossref_enabled: bool = True
     http_timeout: float = 30
     http_proxy: str = ""
-    top_k: int = 5
+    top_k: int = 3
     data_dir: Path = Path("data")
     pdf_dir: Path | None = None
     markdown_dir: Path | None = None
@@ -114,7 +116,7 @@ class Settings:
                  "llm_concurrency", "llm_model", "llm_thinking_enabled", "llm_max_output_tokens",
                  "llm_max_calls", "llm_max_total_tokens", "llm_timeout", "http_timeout",
                  "selector_input_token_budget", "analysis_input_token_budget", "report_input_token_budget",
-                 "max_fulltext_attempts", "fulltext_timeout", "download_candidate_timeout", "download_timeout",
+                 "report_output_token_budget", "max_fulltext_attempts", "fulltext_timeout", "download_candidate_timeout", "download_timeout",
                  "cache_enabled", "cache_mode")
         controls = {name: getattr(self, name) for name in names}
         controls.update(top_k=self.top_k if top_k is None else top_k, selector_candidate_limit=SELECTOR_CANDIDATE_LIMIT)
@@ -139,6 +141,7 @@ class Settings:
             paper_analysis_strategy=os.getenv("PAPER_AGENT_PAPER_ANALYSIS_STRATEGY", "direct"),
             report_strategy=os.getenv("PAPER_AGENT_REPORT_STRATEGY", "structured"),
             report_input_token_budget=int(os.getenv("PAPER_AGENT_REPORT_INPUT_TOKEN_BUDGET", "256000")),
+            report_output_token_budget=int(os.getenv("PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET", "8192")),
             max_fulltext_attempts=int(os.getenv("PAPER_AGENT_MAX_FULLTEXT_ATTEMPTS", "0")),
             fulltext_timeout=float(os.getenv("PAPER_AGENT_FULLTEXT_TIMEOUT", "180")),
             pdf_parser=os.getenv("PAPER_AGENT_PDF_PARSER", "layout"),
@@ -157,7 +160,7 @@ class Settings:
             crossref_enabled=_env_bool("PAPER_AGENT_CROSSREF_ENABLED", True),
             http_timeout=float(os.getenv("HTTP_TIMEOUT_SECONDS", "30")),
             http_proxy=os.getenv("PAPER_AGENT_HTTP_PROXY", ""),
-            top_k=int(os.getenv("PAPER_AGENT_TOP_K", "5")),
+            top_k=int(os.getenv("PAPER_AGENT_TOP_K", "3")),
             data_dir=Path(os.getenv("PAPER_AGENT_DATA_DIR", "data")).resolve(),
             pdf_dir=_optional_path("PAPER_AGENT_PDF_DIR"),
             markdown_dir=_optional_path("PAPER_AGENT_MARKDOWN_DIR"),
@@ -189,8 +192,8 @@ class Settings:
         return settings
 
     def validate(self) -> None:
-        if not isinstance(self.report_strategy, str) or self.report_strategy not in {"legacy", "structured"}:
-            raise ValueError("Report strategy must be legacy or structured")
+        if not isinstance(self.report_strategy, str) or self.report_strategy not in REPORT_STRATEGIES:
+            raise ValueError("Report strategy must be legacy, structured or narrative")
         if self.cross_encoder_enabled and self.value_ranking_enabled:
             raise ValueError("Choose either cross-encoder or experimental value reranking")
         if self.pdf_parser not in {"layout", "legacy"}:
@@ -242,6 +245,7 @@ class Settings:
             self.llm_max_calls,
             self.llm_max_total_tokens,
             self.llm_max_output_tokens,
+            self.report_output_token_budget,
             self.llm_input_token_budget,
             self.max_pdf_bytes,
             self.download_timeout,

@@ -51,11 +51,14 @@ def content_for(request):
 
 
 class RecordingLLM:
-    def __init__(self, mutate=None):
+    def __init__(self, mutate=None, *, report_strategy="legacy"):
         self.requests = []
+        self.output_limits = []
         self.mutate = mutate
+        self.report_strategy = report_strategy
 
-    async def json(self, system, user):
+    async def json(self, system, user, *, max_output_tokens=None):
+        self.output_limits.append(max_output_tokens)
         request = json.loads(user)
         self.requests.append((system, request))
         if request["task"] == "generate_research_report":
@@ -64,9 +67,12 @@ class RecordingLLM:
                         "related_work": ["记忆方法。"],
                         "comparison": [{"paper_ids": ids, "method": "比较输入中的单篇报告。"}],
                         "researched_questions": ["已有工作研究了哪些问题？"],
-                        "limitations": ["尚未独立复现。"], "research_directions": ["验证新的研究方向。"],
-                        "references": [{"paper_id": item["paper_id"], "title": item["title"]}
-                                       for item in request["summaries"]]}
+                        "limitations": ["尚未独立复现。"], "research_directions": ["验证新的研究方向。"]}
+            if self.report_strategy != "narrative":
+                response["references"] = [{"paper_id": item["paper_id"], "title": item["title"]}
+                                          for item in request["summaries"]]
+            if self.report_strategy == "structured":
+                response["comparison"][0].update(evidence="测试用单篇笔记。", limitations="未独立复现。")
         else:
             response = content_for(request)
         return self.mutate(request, response) if self.mutate else response
@@ -181,6 +187,7 @@ async def test_only_basic_report_shape_is_checked_without_extra_model_rounds(tmp
     assert len(model.requests) == 1
     assert summary.errors[0].code == "invalid_model_output"
     assert summary.errors[0].details["reason"] == ("empty_paper_report" if bad == "empty" else "schema_validation_failed")
+    assert summary.errors[0].details["subreason"] == summary.errors[0].details["reason"]
 
 
 @run_async
@@ -194,16 +201,20 @@ async def test_model_errors_are_not_written_into_artifacts(tmp_path):
     assert missing.errors[0].code == "llm_configuration"
 
 
+@pytest.mark.parametrize(("strategy", "output_limit"), [("legacy", None), ("structured", None), ("narrative", 6000)])
 @run_async
-async def test_three_paper_reports_then_one_synthesis_with_every_full_report(tmp_path):
-    model = RecordingLLM()
+async def test_three_paper_reports_then_one_synthesis_with_every_full_report(tmp_path, strategy, output_limit):
+    model = RecordingLLM(report_strategy=strategy)
+    settings = settings_at(tmp_path, report_strategy=strategy, report_input_token_budget=100000,
+                           report_output_token_budget=6000)
     papers = [full_paper(tmp_path, paper_id=f"p{i}") for i in range(3)]
-    summaries = [await summarize_paper("memory", paper, settings=settings_at(tmp_path), llm=model) for paper in papers]
+    summaries = [await summarize_paper("memory", paper, settings=settings, llm=model) for paper in papers]
     for i, summary in enumerate(summaries):
         summary.markdown += "\n" + (f"Full paper report {i}. " * 500) + f"LAST_REPORT_SECTION_{i}"
     before = copy.deepcopy([summary.model_dump() for summary in summaries])
-    report = await generate_report("memory", summaries, settings=settings_at(tmp_path, report_input_token_budget=100000), llm=model)
+    report = await generate_report("memory", summaries, settings=settings, llm=model)
     assert [request["task"] for _, request in model.requests] == ["summarize_paper"] * 3 + ["generate_research_report"]
+    assert model.output_limits == [None, None, None, output_limit]
     submitted = model.requests[-1][1]["summaries"]
     assert [item["markdown"] for item in submitted] == [summary.markdown for summary in summaries]
     assert [item["paper_id"] for item in submitted] == [paper.paper_id for paper in papers]
@@ -238,10 +249,13 @@ async def test_failed_paper_report_is_not_invented_and_remaining_reports_still_s
 
 @run_async
 async def test_synthesis_keeps_actual_paper_ids_without_quote_validation(tmp_path):
-    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext", overview="Overview", deep_analysis="Report") for i in range(3)]
+    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext",
+                              overview="Overview", deep_analysis="Report") for i in range(3)]
+
     def mutate(request, response):
         response["references"][0]["paper_id"] = "invented"
         return response
+
     model = RecordingLLM(mutate)
     report = await generate_report("memory", summaries, settings=settings_at(tmp_path), llm=model)
     assert len(model.requests) == 1
@@ -253,7 +267,99 @@ async def test_synthesis_keeps_actual_paper_ids_without_quote_validation(tmp_pat
 
 
 @run_async
-async def test_dynamic_report_body_preserves_structure_and_renders_named_citations(tmp_path):
+async def test_report_normalizes_single_string_lists_and_owns_references(tmp_path):
+    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext",
+                              overview="Overview", deep_analysis="Report") for i in range(3)]
+
+    def mutate(request, response):
+        assert "references" not in response
+        response["related_work"] = "一项相关工作。"
+        return response
+
+    model = RecordingLLM(mutate, report_strategy="narrative")
+    report = await generate_report("memory", summaries, settings=settings_at(tmp_path, report_strategy="narrative"),
+                                   llm=model)
+    assert not report.errors
+    assert len(model.requests) == 1
+    assert model.output_limits == [8192]
+    assert report.related_work == ["一项相关工作。"]
+    assert [reference.paper_id for reference in report.references] == ["p0", "p1", "p2"]
+
+
+@run_async
+async def test_invalid_report_gets_one_feedback_guided_repair(tmp_path):
+    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext",
+                              overview="Overview", deep_analysis="Report") for i in range(3)]
+    attempts = 0
+
+    def mutate(request, response):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            response["comparison"][0]["paper_ids"] = ["invented"]
+        else:
+            feedback = request["repair_feedback"]
+            assert feedback["failed_attempt"] == 1
+            assert feedback["error"]["subreason"] == "report_validation_failed"
+            assert feedback["error"]["issues"][0]["subreason"] == "unknown_paper_ids"
+        return response
+
+    model = RecordingLLM(mutate, report_strategy="narrative")
+    audit = {}
+    report = await generate_report("memory", summaries, settings=settings_at(tmp_path, report_strategy="narrative"),
+                                   llm=model, audit=audit)
+    assert not report.errors
+    assert len(model.requests) == 2
+    assert model.output_limits == [8192, 8192]
+    assert model.requests[0][1]["summaries"] == model.requests[1][1]["summaries"]
+    assert audit["strategy"] == "narrative" and audit["repair_count"] == 1
+    assert audit["output_limit"] == 8192
+    assert [attempt["status"] for attempt in audit["attempts"]] == ["invalid_output", "valid"]
+    assert report.comparison[0]["paper_ids"] == ["p0", "p1", "p2"]
+
+
+@run_async
+async def test_persistent_invalid_report_preserves_safe_validation_details(tmp_path):
+    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext",
+                              overview="Overview", deep_analysis="Report") for i in range(3)]
+
+    def mutate(request, response):
+        response["comparison"][0]["paper_ids"] = ["invented"]
+        return response
+
+    model = RecordingLLM(mutate, report_strategy="narrative")
+    report = await generate_report("memory", summaries, settings=settings_at(tmp_path, report_strategy="narrative"),
+                                   llm=model)
+    assert len(model.requests) == 2
+    error = next(error for error in report.errors if error.code == "invalid_model_output")
+    assert error.details["subreason"] == "report_validation_failed"
+    assert error.details["repair_attempted"] is True
+    assert error.details["failed_attempts"] == 2
+    assert error.details["issues"] == [{"subreason": "unknown_paper_ids", "path": "output.comparison[0].paper_ids"}]
+    assert [reference.paper_id for reference in report.references] == ["p0", "p1", "p2"]
+
+
+@run_async
+async def test_report_output_error_preserves_machine_reason(tmp_path):
+    from paper_agent.llm_client import LLMOutputError
+
+    summaries = [PaperSummary(paper_id=f"p{i}", title=f"Paper {i}", summary_scope="fulltext",
+                              overview="Overview", deep_analysis="Report") for i in range(3)]
+
+    def mutate(request, response):
+        raise LLMOutputError("Model response was truncated", reason="output_truncated")
+
+    model = RecordingLLM(mutate, report_strategy="narrative")
+    report = await generate_report("memory", summaries, settings=settings_at(tmp_path, report_strategy="narrative"),
+                                   llm=model)
+    assert len(model.requests) == 1
+    error = next(error for error in report.errors if error.code == "invalid_model_output")
+    assert error.details == {"subreason": "output_truncated"}
+
+
+@pytest.mark.parametrize("strategy", ["legacy", "narrative"])
+@run_async
+async def test_dynamic_report_body_preserves_structure_and_renders_named_citations(tmp_path, strategy):
     summaries = [PaperSummary(paper_id=f"arxiv:2604.1729{i}", title=f"Research Paper {i}",
                               summary_scope="fulltext", overview="概览", deep_analysis="单篇完整报告")
                  for i in range(3)]
@@ -264,8 +370,9 @@ async def test_dynamic_report_body_preserves_structure_and_renders_named_citatio
                                 "## 一个值得检验的差异\n\n风险范围 [0,1]；研究建议需要实证验证。")
         return response
 
-    model = RecordingLLM(mutate)
-    report = await generate_report("比较研究路线", summaries, settings=settings_at(tmp_path), llm=model)
+    model = RecordingLLM(mutate, report_strategy=strategy)
+    report = await generate_report("比较研究路线", summaries, settings=settings_at(tmp_path, report_strategy=strategy),
+                                   llm=model)
     assert not report.errors
     assert len(model.requests) == 1
     assert report.markdown.startswith("# 如何选择研究路线\n\n## 先看适用条件")

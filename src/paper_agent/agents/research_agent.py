@@ -1,7 +1,7 @@
-"""Whole-document or evidence-focused reports, followed by report synthesis.
+"""Whole-document or evidence-focused paper analysis and validated synthesis.
 
-Full extracted Markdown is submitted in one paper-analysis call. Source scope is
-owned by the converter, not by model claims or literal-quotation matching.
+All report strategies receive every available note. The legacy baseline makes
+one request. Structured and narrative reports allow at most one repair.
 """
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ import json
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
 from paper_agent.config import Settings
 from paper_agent.llm_client import (
@@ -323,6 +323,7 @@ async def summarize_paper(
     except (ValidationError, LLMOutputError) as exc:
         details = ({"reason": "schema_validation_failed", "fields": _schema_issues(exc)}
                    if isinstance(exc, ValidationError) else {"reason": exc.reason})
+        details["subreason"] = details["reason"]
         result.errors.append(_error("invalid_model_output", "summarize", paper.paper_id, details))
     except Exception as exc:
         result.errors.append(_error("llm_failed", "summarize", paper.paper_id,
@@ -334,11 +335,14 @@ async def generate_report(
     idea: str, summaries: list[PaperSummary], *, settings: Settings | None = None,
     llm: LLMClientProtocol | None = None, audit: dict[str, Any] | None = None,
 ) -> ResearchReport:
-    """Synthesize every available note; preserve legacy or use bounded structured output."""
+    """Synthesize every available note using the selected output contract."""
     settings = settings or Settings.from_env()
     settings.validate()
     audit = audit if audit is not None else {}
-    audit.update(strategy=settings.report_strategy, llm_calls=0, repair_count=0, attempts=[])
+    strategy = settings.report_strategy
+    narrative = strategy == "narrative"
+    output_limit = settings.report_output_token_budget if narrative else settings.llm_max_output_tokens
+    audit.update(strategy=strategy, output_limit=output_limit, llm_calls=0, repair_count=0, attempts=[])
     result = ResearchReport(idea=idea)
     if not idea.strip():
         result.errors.append(_error("invalid_input", "report"))
@@ -372,7 +376,8 @@ async def generate_report(
                               "markdown": summary.markdown or _summary_markdown(summary)}
                              for summary in available.values()]}
     budget = settings.report_input_token_budget or settings.llm_input_token_budget
-    system = STRUCTURED_REPORT_SYSTEM if settings.report_strategy == "structured" else REPORT_SYSTEM
+    system = {"legacy": REPORT_SYSTEM, "structured": STRUCTURED_REPORT_SYSTEM,
+              "narrative": NARRATIVE_REPORT_SYSTEM}[strategy]
     audit.update(input_units=_size(system, payload), input_budget=budget,
                  source_payload_sha256=hashlib.sha256(_json(payload).encode("utf-8")).hexdigest(),
                  input_compacted=False)
@@ -386,7 +391,7 @@ async def generate_report(
         result.errors.append(_error("llm_configuration", "report"))
         return await _save_report(result, settings)
     try:
-        for attempt in range(2 if settings.report_strategy == "structured" else 1):
+        for attempt in range(1 if strategy == "legacy" else 2):
             if _size(system, payload) > budget:
                 raise LLMBudgetError("Report repair input exceeds the configured budget")
             entry = {"attempt": attempt + 1, "input_units": _size(system, payload),
@@ -397,20 +402,31 @@ async def generate_report(
             audit["llm_calls"] += 1
             audit["repair_count"] = attempt
             try:
-                raw = await model.json(system, _json(payload))
-                content = _validate_report(raw, available)
-                if settings.report_strategy == "structured":
+                if narrative:
+                    raw = await model.json(system, _json(payload), max_output_tokens=output_limit)
+                else:
+                    raw = await model.json(system, _json(payload))
+                content = _validate_report(raw, available, narrative=narrative)
+                if strategy == "structured":
                     _validate_structured_body(content, available)
                 entry["status"] = "valid"
                 break
             except (ValidationError, LLMOutputError, _OutputProblem) as exc:
                 details = _report_output_details(exc)
                 entry.update(status="invalid_output", **details)
+                if narrative:
+                    if not isinstance(exc, _OutputProblem):
+                        raise
+                    if attempt:
+                        exc.details.update(repair_attempted=True, failed_attempts=2)
+                        raise
+                    payload = payload | {"repair_feedback": {"failed_attempt": 1, "error": exc.feedback()}}
+                    continue
                 repairable = not isinstance(exc, LLMOutputError) or (
                     exc.reason == "json_parse_failed"
                     or (exc.reason == "output_truncated" and exc.finish_reason == "length")
                 )
-                if settings.report_strategy != "structured" or attempt or not repairable:
+                if strategy == "legacy" or attempt or not repairable:
                     raise
                 # Regenerate from all original notes; no partial JSON concatenation,
                 # coercion, fabricated fields or discarded references.
@@ -428,13 +444,18 @@ async def generate_report(
         result.errors.append(_error("llm_budget", "report"))
     except (ValidationError, LLMOutputError, _OutputProblem) as exc:
         details = _report_output_details(exc)
+        if narrative:
+            if isinstance(exc, _OutputProblem):
+                details = exc.feedback()
+            else:
+                details["subreason"] = details.pop("reason")
         result.errors.append(_error("invalid_model_output", "report", details=details))
     except Exception as exc:
         result.errors.append(_error("llm_failed", "report", details={"error_type": type(exc).__name__}))
     return await _save_report(result, settings)
 
 
-REPORT_SYSTEM = """你是 MCP 服务中的研究综合助手。请读完 summaries[].markdown 中的
+_PROSE_REPORT_INSTRUCTIONS = """你是 MCP 服务中的研究综合助手。请读完 summaries[].markdown 中的
 每份单篇研究笔记，围绕用户的研究问题形成一份可以直接阅读和讨论的中文综合报告。
 
 报告应先回答用户最关心的问题，再展开能支撑这个回答的比较和分析。不要把单篇笔记
@@ -454,7 +475,9 @@ REPORT_SYSTEM = """你是 MCP 服务中的研究综合助手。请读完 summari
 overview：一段直接回应用户问题的综合判断。
 markdown：完整 Markdown 报告正文，标题和结构由你根据内容决定；不另附参考文献，
 系统会追加真实论文名列表。正文是主要交付，不要只写提纲。
-related_work、researched_questions、limitations、research_directions：字符串数组，
+"""
+
+REPORT_SYSTEM = _PROSE_REPORT_INSTRUCTIONS + """related_work、researched_questions、limitations、research_directions：字符串数组，
 分别记录相关工作的联系、已研究的问题、学术局限和待验证方向，便于系统组织简报；
 按实际需要填写，不要求相同条数，不重复粘贴正文。
 comparison：比较记录数组，每条用 paper_ids（非空的真实 ID 数组）关联论文，
@@ -462,6 +485,17 @@ comparison：比较记录数组，每条用 paper_ids（非空的真实 ID 数�
 references：包含所有输入论文且不重复的 {paper_id,title} 数组，字段值必须与
 expected_references 一致，不增加其他参考文献或字段。
 paper_ids 和 references.paper_id 仅用于机器关联；不要把它们放进读者看到的正文。
+"""
+
+NARRATIVE_REPORT_SYSTEM = _PROSE_REPORT_INSTRUCTIONS + """related_work、researched_questions、limitations、research_directions：JSON 字符串数组，
+分别记录相关工作的联系、已研究的问题、学术局限和待验证方向，便于系统组织简报；
+即使只有一条也必须使用数组，按实际需要填写，不要求相同条数，不重复粘贴正文。
+comparison：比较记录数组，每条用 paper_ids（非空的真实 ID 数组）关联论文，
+其余字段可以根据比较内容自由选择，值写成可读中文。
+不要返回 references 字段；系统会根据 expected_references 追加真实论文名列表。
+paper_ids 仅用于机器关联；不要把它们放进读者看到的正文。
+若输入包含 repair_feedback，根据其中的安全诊断重新生成完整 JSON 对象，只修正
+指出的问题，不省略 markdown，也不改变有依据的结论。
 """
 
 STRUCTURED_REPORT_SYSTEM = """你是研究综合助手。完整阅读 summaries 中每份单篇笔记，
@@ -553,7 +587,28 @@ class _ReportContent(BaseModel):
     researched_questions: list[str]
     limitations: list[str]
     research_directions: list[str]
+
+
+class _ReferencedReportContent(_ReportContent):
     references: list[_ReportReference]
+
+
+def _string_list(value: Any) -> Any:
+    """Preserve a model's prose while normalizing a single item to a list."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return value
+
+
+_StringList = Annotated[list[str], BeforeValidator(_string_list)]
+
+
+class _NarrativeReportContent(_ReportContent):
+    related_work: _StringList
+    researched_questions: _StringList
+    limitations: _StringList
+    research_directions: _StringList
+
 
 class _OutputProblem(Exception):
     """A safe, field-level diagnosis used for one bounded repair request."""
@@ -565,7 +620,7 @@ class _OutputProblem(Exception):
         self.details = details or {}
 
     def feedback(self) -> dict[str, Any]:
-        return {"subreason": self.subreason, "message": self.message, "details": self.details}
+        return {"subreason": self.subreason, "message": self.message} | self.details
 
 def _unique(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value.strip()))
@@ -827,30 +882,34 @@ def _safe_machine_value(value: Any, limit: int = 80) -> str:
     text = str(value).replace("\n", " ").replace("\r", " ").strip()
     return text[:limit]
 
-def _validate_report(raw: Any, available: dict[str, PaperSummary]) -> _ReportContent:
+def _validate_report(
+    raw: Any, available: dict[str, PaperSummary], *, narrative: bool = False,
+) -> _ReportContent:
     if not isinstance(raw, dict):
         raise _OutputProblem("not_object", "报告输出必须是 JSON 对象。", {})
     try:
-        parsed = _ReportContent.model_validate(raw)
+        schema = _NarrativeReportContent if narrative else _ReferencedReportContent
+        parsed = schema.model_validate(raw)
     except ValidationError as exc:
         raise _OutputProblem("schema_validation_failed", "报告输出字段不符合严格 schema。",
                              {"fields": _schema_issues(exc)}) from None
     issues: list[dict[str, Any]] = []
-    ids = [reference.paper_id for reference in parsed.references]
-    expected = set(available)
-    if len(ids) != len(set(ids)):
-        issues.append({"subreason": "duplicate_reference_ids"})
-    if set(ids) != expected:
-        issues.append({
-            "subreason": "references_mismatch",
-            "expected_count": len(expected), "received_count": len(ids),
-            "missing_ids": sorted(expected - set(ids))[:8],
-            "unknown_ids": [_safe_machine_value(value) for value in sorted(set(ids) - expected)[:8]],
-        })
-    for reference in parsed.references:
-        summary = available.get(reference.paper_id)
-        if summary is not None and _normalize(reference.title).casefold() != _normalize(summary.title).casefold():
-            issues.append({"subreason": "reference_title_mismatch", "paper_id": reference.paper_id})
+    if isinstance(parsed, _ReferencedReportContent):
+        ids = [reference.paper_id for reference in parsed.references]
+        expected = set(available)
+        if len(ids) != len(set(ids)):
+            issues.append({"subreason": "duplicate_reference_ids"})
+        if set(ids) != expected:
+            issues.append({
+                "subreason": "references_mismatch",
+                "expected_count": len(expected), "received_count": len(ids),
+                "missing_ids": sorted(expected - set(ids))[:8],
+                "unknown_ids": [_safe_machine_value(value) for value in sorted(set(ids) - expected)[:8]],
+            })
+        for reference in parsed.references:
+            summary = available.get(reference.paper_id)
+            if summary is not None and _normalize(reference.title).casefold() != _normalize(summary.title).casefold():
+                issues.append({"subreason": "reference_title_mismatch", "paper_id": reference.paper_id})
 
     def check_ids(value: Any, path: str) -> None:
         if isinstance(value, dict):
@@ -884,8 +943,10 @@ def _validate_report(raw: Any, available: dict[str, PaperSummary]) -> _ReportCon
         ) if not value]
         issues.append({"subreason": "multi_paper_sections_missing", "missing_sections": missing})
     if issues:
-        raise _OutputProblem("report_validation_failed", "报告引用或结构未通过实际输入校验。",
-                             {"issues": issues[:8], "reference_count": len(ids)})
+        details: dict[str, Any] = {"issues": issues[:8]}
+        if isinstance(parsed, _ReferencedReportContent):
+            details["reference_count"] = len(parsed.references)
+        raise _OutputProblem("report_validation_failed", "报告引用或结构未通过实际输入校验。", details)
     return parsed
 
 def _finding_core(text: str) -> str:

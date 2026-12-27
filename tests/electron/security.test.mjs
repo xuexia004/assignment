@@ -181,7 +181,8 @@ test('independent research controls are typed and allowlisted', () => {
     http_proxy: '', default_top_k: 5, default_execution_mode: 'auto', concurrency: 3,
     llm_timeout: 120, http_timeout: 30 };
   assert.equal(validators.validatePublicConfig(legacyConfig).report_strategy, undefined);
-  for (const report_strategy of ['legacy', 'structured']) {
+  for (const report_strategy of ['legacy', 'structured', 'narrative']) {
+    assert.deepEqual(validators.validateConfigUpdate({report_strategy}), {report_strategy});
     assert.equal(validators.validatePublicConfig({...legacyConfig, report_strategy}).report_strategy, report_strategy);
   }
   assert.throws(() => validators.validatePublicConfig({...legacyConfig, report_strategy: 'other'}));

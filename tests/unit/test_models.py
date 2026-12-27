@@ -35,7 +35,7 @@ def test_pipeline_contract_roundtrip_and_independent_defaults():
     )
     restored = PipelineResult.model_validate_json(result.model_dump_json())
     assert restored == result
-    assert restored.top_k == 5
+    assert restored.top_k == 3
     assert restored.summaries[0].summary_scope == "partial_fulltext"
 
 
@@ -88,6 +88,8 @@ def test_settings_compatible_and_secret_repr_safe(tmp_path):
 
 def test_report_strategy_is_independent_and_survives_environment_and_snapshot(monkeypatch):
     assert Settings().report_strategy == "structured"
+    assert Settings().llm_max_output_tokens == 4000
+    assert Settings().report_output_token_budget == 8192
     monkeypatch.setenv("PAPER_AGENT_REPORT_STRATEGY", "structured")
     monkeypatch.setenv("PAPER_AGENT_RESEARCH_PROFILE", "baseline")
     current = Settings.from_env()
@@ -96,6 +98,15 @@ def test_report_strategy_is_independent_and_survives_environment_and_snapshot(mo
     baseline = replace(current, report_strategy="legacy")
     assert current.experiment_snapshot()["config"]["report_strategy"] == "structured"
     assert current.experiment_snapshot()["config_sha256"] != baseline.experiment_snapshot()["config_sha256"]
+    monkeypatch.setenv("PAPER_AGENT_REPORT_STRATEGY", "narrative")
+    monkeypatch.setenv("PAPER_AGENT_REPORT_OUTPUT_TOKEN_BUDGET", "6000")
+    narrative = Settings.from_env()
+    snapshot = narrative.experiment_snapshot()
+    assert snapshot["config"]["report_strategy"] == "narrative"
+    assert snapshot["config"]["report_output_token_budget"] == 6000
+    assert snapshot["config"]["llm_max_output_tokens"] == current.llm_max_output_tokens
+    for changed in (replace(narrative, report_output_token_budget=8000), replace(narrative, report_strategy="structured")):
+        assert snapshot["config_sha256"] != changed.experiment_snapshot()["config_sha256"]
     for invalid in ("unknown", True, None, []):
         with pytest.raises(ValueError, match="Report strategy"):
             replace(current, report_strategy=invalid).validate()

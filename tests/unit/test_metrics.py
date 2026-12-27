@@ -43,7 +43,7 @@ def test_completed_label_without_fulltexts_is_not_success():
     row = evaluate_result(PipelineResult(idea="Agent memory", status="completed"))
     assert row["complete_success"] is False
     assert row["processing_success"] is False
-    assert row["missing_fulltext_count"] == 5
+    assert row["missing_fulltext_count"] == 3
 
 
 def test_current_paper_reports_are_evaluated_without_legacy_fields(tmp_path):

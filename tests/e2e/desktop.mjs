@@ -52,6 +52,7 @@ try {
   await parallelSwitch.uncheck();
   report.checks.push('parallel-switch-visible-keyboard-operable-and-off-by-default');
   const paperCount = page.getByRole('button', { name: '精选论文数量', exact: true });
+  await expect(paperCount).toContainText('3');
   await paperCount.focus();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('listbox', { name: '精选论文数量选项' })).toBeVisible();
@@ -59,6 +60,10 @@ try {
   await page.keyboard.press('Enter');
   await expect(paperCount).toContainText('8');
   await expect(paperCount).toBeFocused();
+  await paperCount.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await expect(paperCount).toContainText('1');
   await paperCount.click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);
@@ -84,7 +89,8 @@ try {
     menu: Menu.getApplicationMenu(), visible: BrowserWindow.getAllWindows()[0].isMenuBarVisible(),
   }));
   assert.equal(nativeMenu.menu, null);
-  assert.equal(nativeMenu.visible, false);
+  // macOS keeps the system menu bar visible even when the application menu is null.
+  assert.equal(nativeMenu.visible, process.platform === 'darwin');
   assert.equal(await page.locator('.dock-tab').count(), 1);
   assert.match(await page.locator('.dock-tab').first().innerText(), /论文/);
   report.checks.push('native-menu-removed-default-papers-only');
@@ -159,8 +165,10 @@ try {
   assert.equal(publicConfig.api_key_configured, true);
   assert.equal(publicConfig.openalex_api_key_configured, true);
   // A fresh isolated profile uses the verified structured report default.
+  assert.equal(publicConfig.default_top_k, 3);
   assert.equal(publicConfig.report_strategy, 'structured');
-  await expect(page.getByRole('combobox', { name: '综合报告方法', exact: true })).toHaveValue('structured');
+  const reportMethod = page.getByRole('combobox', { name: '综合报告方法', exact: true });
+  await expect(reportMethod).toHaveValue('structured');
   const secretInputs = page.getByPlaceholder('输入新密钥');
   for (let i = 0; i < await secretInputs.count(); i++) assert.equal(await secretInputs.nth(i).inputValue(), '');
   await page.reload();
@@ -186,7 +194,7 @@ try {
   await methodSwitch('新增 Crossref 数据源').uncheck();
   await methodSwitch('单篇分析增强').check();
   await page.getByRole('combobox', { name: '分析方法', exact: true }).selectOption('grounded');
-  await page.getByRole('combobox', { name: '综合报告方法', exact: true }).selectOption('structured');
+  await reportMethod.selectOption('structured');
   await saveMethods.click();
   await expect.poll(() => page.evaluate(async () => (await window.paperAgent.config()).research_profile)).toBe('custom');
   const customized = await page.evaluate(() => window.paperAgent.config());
@@ -201,12 +209,19 @@ try {
   await expect(methodSwitch('新增 Crossref 数据源')).not.toBeChecked();
   await expect(methodSwitch('联合重排')).toBeChecked();
   await expect(page.getByRole('combobox', {name: '分析方法', exact: true})).toHaveValue('grounded');
-  await expect(page.getByRole('combobox', {name: '综合报告方法', exact: true})).toHaveValue('structured');
+  await expect(reportMethod).toHaveValue('structured');
+  await reportMethod.selectOption('narrative');
+  await saveMethods.click();
+  await expect.poll(() => page.evaluate(async () => (await window.paperAgent.config()).report_strategy)).toBe('narrative');
+  await page.reload();
+  await expect(reportMethod).toHaveValue('narrative');
+  await expect(page.getByRole('combobox', {name: '分析方法', exact: true})).toHaveValue('grounded');
+  await expect(page.getByRole('combobox', {name: '默认精选论文数量', exact: true})).toHaveValue('3');
   await page.getByRole('button', {name: '全部恢复基线', exact: true}).click();
   await saveMethods.click();
   await expect.poll(() => page.evaluate(async () => (await window.paperAgent.config()).paper_analysis_strategy)).toBe('direct');
   await expect(methodSwitch('联合重排')).not.toBeChecked();
-  await expect(page.getByRole('combobox', {name: '综合报告方法', exact: true})).toHaveValue('legacy');
+  await expect(reportMethod).toHaveValue('legacy');
   assert.equal((await page.evaluate(() => window.paperAgent.config())).report_strategy, 'legacy');
   // Keep acquisition methods at baseline, then exercise the default report route
   // in the complete desktop/MCP fixture after verifying legacy restoration.
@@ -386,6 +401,29 @@ try {
   report.result_status = finished.status;
   report.event_count = finished.events.length;
   report.artifact_count = finished.artifacts.length;
+  const runTimeline = page.locator('details.run-timeline');
+  await expect(runTimeline).toBeVisible();
+  const timelineItems = page.locator('.run-timeline-item');
+  const eventRowsExpected = finished.events.filter(event => event.kind !== 'execution_record'
+    && !(event.kind === 'progress' && !/^调用 MCP 工具：/.test(event.message ?? event.data?.message ?? ''))).length;
+  await expect.poll(() => page.locator('.run-timeline-event').count(), { timeout: 15_000 }).toBe(eventRowsExpected);
+  assert.ok(await timelineItems.count() > 3);
+  assert.equal(await runTimeline.evaluate(element => element.open), true);
+  assert.equal(await page.locator('.run-timeline-meta, .run-timeline-event > time').count(), 0);
+  assert.doesNotMatch(await runTimeline.innerText(), /\d+ 个步骤|\d+ 条记录/);
+  const headerBottoms = await page.evaluate(() => ({
+    conversation: document.querySelector('.conversation-header').getBoundingClientRect().bottom,
+    dock: document.querySelector('.dock-header').getBoundingClientRect().bottom,
+  }));
+  assert.ok(Math.abs(headerBottoms.conversation - headerBottoms.dock) < 1, 'conversation and dock divider must share the same y position');
+  const paperTimelineItem = timelineItems.filter({ hasText: '下载与转换论文' }).first();
+  await paperTimelineItem.locator(':scope > summary').click();
+  await expect(paperTimelineItem.locator('.run-timeline-event').first()).toBeVisible();
+  await runTimeline.locator(':scope > summary').click();
+  await expect(page.locator('.run-timeline-list')).not.toBeVisible();
+  await runTimeline.locator(':scope > summary').click();
+  await expect(page.locator('.run-timeline-list')).toBeVisible();
+  report.checks.push('compact-lossless-timeline-without-time-or-count-and-aligned-dock-divider');
   await page.evaluate(id => new Promise((resolve, reject) => {
     let timer;
     const off = window.paperAgent.subscribeJob(id, 0, value => {

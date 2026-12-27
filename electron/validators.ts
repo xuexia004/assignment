@@ -11,7 +11,7 @@ import type {
   SendMessage,
   ServiceInfo,
 } from '../shared/contracts';
-import { RESEARCH_PROFILES } from '../shared/contracts';
+import { REPORT_STRATEGIES, RESEARCH_PROFILES } from '../shared/contracts';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CONFIG_KEYS = new Set<keyof ConfigUpdate>([
@@ -103,7 +103,7 @@ export function validateConfigUpdate(value: unknown): ConfigUpdate {
     if (!CONFIG_KEYS.has(rawKey as keyof ConfigUpdate)) continue;
     const key = rawKey as keyof ConfigUpdate;
     if (key === 'pdf_parser' || key === 'paper_analysis_strategy' || key === 'report_strategy') {
-      const choices = key === 'pdf_parser' ? ['legacy', 'layout'] : key === 'report_strategy' ? ['legacy', 'structured'] : ['direct', 'sections', 'evidence', 'evidence_fast', 'grounded'];
+      const choices: readonly string[] = key === 'pdf_parser' ? ['legacy', 'layout'] : key === 'report_strategy' ? REPORT_STRATEGIES : ['direct', 'sections', 'evidence', 'evidence_fast', 'grounded'];
       if (typeof rawValue !== 'string' || !choices.includes(rawValue)) throw new InputError('研究方法不正确。');
       result[key] = rawValue;
       continue;

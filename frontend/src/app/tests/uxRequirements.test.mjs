@@ -39,13 +39,20 @@ test('research brief keeps at most three supported findings without placeholders
 test('preferred paper count and the parallel optimization switch remain explicit in the composer', () => {
   const conversation = source('layout/components/conversation/Conversation.tsx');
   const countSelect = source('layout/components/conversation/PaperCountSelect.tsx');
-  assert.match(countSelect, /\[3, 5, 8\]/);
+  const settings = source('layout/components/settings/SettingsPanel.tsx');
+  const { DEFAULT_PAPER_COUNT, PAPER_COUNT_OPTIONS } = load('../../../shared/contracts.ts');
+  assert.equal(DEFAULT_PAPER_COUNT, 3);
+  assert.deepEqual([...PAPER_COUNT_OPTIONS], [1, 3, 5, 8]);
+  assert.match(countSelect, /PAPER_COUNT_OPTIONS/);
+  assert.match(settings, /PAPER_COUNT_OPTIONS/);
   assert.match(countSelect, /aria-label="精选论文数量"/);
   assert.match(conversation, /高级设置/);
   assert.match(conversation, /role="switch" aria-label="并行优化"/);
   assert.match(conversation, /event.target.checked \? 'parallel' : 'sequential'/);
   assert.doesNotMatch(conversation, /aria-label="研究执行方式"/);
   const store = source('stores/workspaceStore.ts');
+  assert.match(store, /topK: DEFAULT_PAPER_COUNT/);
+  assert.match(store, /topK: state\.config\?\.default_top_k \?\? DEFAULT_PAPER_COUNT/);
   assert.match(store, /executionMode: 'sequential'/);
   const { requestedExecutionMode } = load('utils/researchBrief.ts');
   assert.equal(requestedExecutionMode(undefined), 'sequential');
@@ -96,6 +103,195 @@ test('execution log is folded by default and merges identical errors with detail
   assert.match(activity, /<details className="execution-log">/);
   assert.doesNotMatch(activity, /<details className="execution-log" open/);
   assert.match(activity, /相同错误 ×/);
+});
+
+test('run timeline is chronological, lossless and folds tool and paper operations', () => {
+  const { buildRunTimeline, timelineEventTime } = load('utils/runTimeline.ts');
+  const events = [
+    { seq: 1, timestamp: '2026-11-29T00:00:00Z', kind: 'status', message: '研究已提交。', data: {} },
+    { seq: 2, timestamp: '2026-11-29T00:00:01Z', kind: 'progress', message: '调用 MCP 工具：run_research_pipeline', data: {} },
+    { seq: 3, timestamp: '2026-11-29T00:00:02.500Z', kind: 'trace', stage: 'fulltext_paper', message: '正在下载论文', data: { time: '2026-11-29T00:00:02Z', event: 'start', step: 'download', paper_id: 'p1' } },
+    { seq: 4, timestamp: '2026-11-29T00:00:05.500Z', kind: 'trace', stage: 'fulltext_paper', message: 'PDF 已取得。', data: { time: '2026-11-29T00:00:05Z', event: 'finish', step: 'download', paper_id: 'p1', status: 'downloaded' } },
+    { seq: 5, timestamp: '2026-11-29T00:00:06.500Z', kind: 'trace', stage: 'main_agent_tool_call', data: { time: '2026-11-29T00:00:06Z', tool: 'run_research_pipeline', status: 'completed', duration_seconds: 5 } },
+  ];
+  const call = { tool: 'run_research_pipeline', status: 'completed', duration_seconds: 5, arguments: { query: 'agent' } };
+  const items = buildRunTimeline(events, [call]);
+  assert.equal(items.flatMap(item => item.events).length, events.length);
+  assert.equal(timelineEventTime(events[2]), '2026-11-29T00:00:02Z');
+  const download = items.find(item => item.kind === 'fulltext');
+  assert.equal(download.events.length, 2);
+  assert.equal(download.timestamp, '2026-11-29T00:00:02Z');
+  assert.equal(download.tone, 'success');
+  assert.equal(download.durationSeconds, 3);
+  const tool = items.find(item => item.kind === 'tool');
+  assert.equal(tool.events.length, 2);
+  assert.equal(tool.toolCall, call);
+  const activeTool = buildRunTimeline(events.slice(0, 2), [], '', true).find(item => item.kind === 'tool');
+  assert.equal(activeTool.tone, 'running');
+  const historicalStatus = { seq: 6, timestamp: '2026-11-29T00:00:07Z', kind: 'status', message: '正在准备。', data: { status: 'running' } };
+  assert.equal(buildRunTimeline([historicalStatus])[0].tone, 'info');
+  assert.equal(buildRunTimeline([historicalStatus], [], '', true)[0].tone, 'info');
+  const fulltextSummary = { seq: 7, timestamp: '2026-11-29T00:00:08Z', kind: 'trace', stage: 'fulltexts', data: { status: 'fulltexts_ready' } };
+  assert.equal(buildRunTimeline([fulltextSummary])[0].title, '下载与转换论文');
+  const snapshot = buildRunTimeline([], [call], '2026-11-29T00:00:10Z')[0];
+  assert.equal(snapshot.timestampIsSnapshot, true);
+  assert.equal(snapshot.events.length, 0);
+  const conversation = source('layout/components/conversation/Conversation.tsx');
+  assert.match(conversation, /<RunTimeline/);
+  assert.doesNotMatch(conversation, /\.slice\(-4\)/);
+  const timeline = source('layout/components/activity/RunTimeline.tsx');
+  assert.match(timeline, /run-timeline-overview/);
+  assert.match(timeline, /run-timeline-shell/);
+  assert.doesNotMatch(timeline, /全部展开|formatTime|formatDuration|个步骤|条记录/);
+  assert.match(timeline, /redactSensitiveData/);
+  const theme = source('theme/theme.css');
+  assert.match(theme, /\.conversation-header \{ height: 62px; flex: 0 0 62px;/);
+  assert.match(theme, /\.dock-header \{ height: 62px; flex: 0 0 62px;/);
+  assert.match(theme, /\.conversation-header \{ height: 54px; flex-basis: 54px;/);
+  assert.match(theme, /\.dock-header \{ height: 54px; flex-basis: 54px;/);
+});
+
+test('runtime updates status in place and adds a narrative only after a fulltext batch finishes', () => {
+  const { buildRunTimeline } = load('utils/runTimeline.ts');
+  const statuses = ['研究已提交。', '研究任务已加入队列。', '正在准备研究环境。'].map((message, index) => ({
+    seq: index + 1, timestamp: `2026-11-29T00:00:0${index}Z`, kind: 'status', message, data: {},
+  }));
+  const statusItems = buildRunTimeline(statuses, [], '', true);
+  assert.equal(statusItems.length, 1);
+  assert.equal(statusItems[0].id, 'status:runtime');
+  assert.equal(statusItems[0].summary, '正在准备研究环境。');
+  assert.equal(statusItems[0].events.length, 3);
+
+  const fulltextEvents = ['paper_1', 'paper_2'].flatMap((paperId, index) => [
+    { seq: 4 + index * 2, timestamp: `2026-11-29T00:00:0${4 + index * 2}Z`, kind: 'trace', stage: 'fulltext_paper',
+      data: { event: 'start', step: 'download', paper_id: paperId, title: `Paper ${index + 1}` } },
+    { seq: 5 + index * 2, timestamp: `2026-11-29T00:00:0${5 + index * 2}Z`, kind: 'trace', stage: 'fulltext_paper',
+      data: { event: 'finish', step: 'fulltext', paper_id: paperId, complete: index === 0,
+        status: index === 0 ? 'converted' : 'partial', error_codes: index === 0 ? [] : ['conversion_failed'] } },
+  ]);
+  const running = buildRunTimeline(fulltextEvents, [], '', true);
+  assert.equal(running.length, 1);
+  assert.equal(running[0].title, '下载与转换论文');
+  assert.match(running[0].summary, /已处理 2\/2 篇/);
+  assert.equal(running[0].narrative, undefined);
+  const finished = buildRunTimeline([...fulltextEvents, {
+    seq: 8, timestamp: '2026-11-29T00:00:08Z', kind: 'trace', stage: 'fulltexts',
+    data: { status: 'fulltexts_ready', success_count: 1 },
+  }])[0];
+  assert.equal(finished.events.length, 5);
+  assert.equal(finished.tone, 'partial');
+  assert.match(finished.narrative, /本批完成 2 篇论文的材料处理：1 篇形成完整全文/);
+  const timeline = source('layout/components/activity/RunTimeline.tsx');
+  assert.match(timeline, /run-batch-narrative/);
+  assert.doesNotMatch(timeline, /run-agent-presence/);
+  const theme = source('theme/theme.css');
+  assert.doesNotMatch(theme, /\.run-timeline-list::before/);
+  assert.match(theme, /\.run-timeline-copy \{[^}]*display: flex; align-items: center;/);
+  assert.doesNotMatch(theme, /\.run-batch-narrative\.tone-/);
+  assert.doesNotMatch(theme, /\.run-batch-narrative \{[^}]*border-left/);
+});
+
+test('technical run statuses stay hidden while delivered reports lead the terminal messaging', () => {
+  const { buildRunTimeline } = load('utils/runTimeline.ts');
+  const events = [
+    { seq: 1, timestamp: '2026-11-29T00:00:00Z', kind: 'progress', message: '状态=partial，run_id=technical-run-id', data: {} },
+    { seq: 2, timestamp: '2026-11-29T00:00:01Z', kind: 'execution_record',
+      message: '当前交付为初步研究笔记，证据或覆盖仍有缺口，请结合限制说明阅读。', data: { status: 'partial_success' } },
+  ];
+  const items = buildRunTimeline(events);
+  assert.equal(items[0].hidden, true);
+  assert.equal(items[0].paragraph, undefined);
+  assert.deepEqual(items.filter(item => !item.hidden).map(item => item.paragraph), [
+    '当前交付为初步研究笔记，证据或覆盖仍有缺口，请结合限制说明阅读。',
+  ]);
+  assert.equal(items.flatMap(item => item.events).length, 2);
+  assert.ok(!items.some(item => item.paragraph?.includes('run_id')));
+
+  const delivered = buildRunTimeline([...events, {
+    seq: 3, timestamp: '2026-11-29T00:00:02Z', kind: 'status', message: '当前交付为初步研究笔记。',
+    data: { status: 'partial_success', delivery_status: 'preliminary_notes' },
+  }], [], '', false, {
+    status: 'partial_success', delivery_status: 'preliminary_notes',
+    report: { overview: '综合判断', markdown: '# 可阅读的研究报告' },
+  });
+  assert.equal(delivered.find(item => item.kind === 'event' && !item.hidden).paragraph,
+    '研究报告已生成，可在下方阅读；内容基于当前可用材料，论文覆盖与证据限制见研究简报。');
+  assert.equal(delivered.find(item => item.kind === 'status').summary, '研究流程已结束，报告与执行记录已保存。');
+  assert.equal(delivered.find(item => item.kind === 'status').tone, 'success');
+
+  const failed = buildRunTimeline([...events, {
+    seq: 3, timestamp: '2026-11-29T00:00:02Z', kind: 'status', message: '当前交付为初步研究笔记。',
+    data: { status: 'partial_success', delivery_status: 'preliminary_notes' },
+  }], [], '', false, {
+    status: 'partial_success', delivery_status: 'preliminary_notes',
+    report: { overview: '', markdown: '# 论文综合研究报告\n\n## 生成失败\n\n未生成可读的综合正文。' },
+  });
+  assert.equal(failed.find(item => item.kind === 'event' && !item.hidden).paragraph,
+    '当前交付为初步研究笔记，证据或覆盖仍有缺口，请结合限制说明阅读。');
+  assert.notEqual(failed.find(item => item.kind === 'status').summary, '研究流程已结束，报告与执行记录已保存。');
+  const timeline = source('layout/components/activity/RunTimeline.tsx');
+  assert.match(timeline, /item\.paragraph/);
+  assert.match(timeline, /run-timeline-paragraph-slot/);
+  assert.match(timeline, /\.filter\(item => !item\.hidden\)/);
+  const theme = source('theme/theme.css');
+  assert.match(theme, /\.run-batch-narrative, \.run-timeline-paragraph/);
+});
+
+test('repeated fulltext waiting updates replace the same visible row without losing raw events', () => {
+  const { buildRunTimeline, timelineEventRows } = load('utils/runTimeline.ts');
+  const events = [
+    { seq: 1, timestamp: '2026-11-29T00:00:01Z', kind: 'trace', stage: 'fulltext_paper', message: 'Paper 1 waited 75 seconds',
+      data: { event: 'waiting', step: 'download', paper_id: 'p1', elapsed_seconds: 75 } },
+    { seq: 2, timestamp: '2026-11-29T00:00:02Z', kind: 'trace', stage: 'fulltext_paper', message: 'Paper 2 waited 15 seconds',
+      data: { event: 'waiting', step: 'download', paper_id: 'p2', elapsed_seconds: 15 } },
+    { seq: 3, timestamp: '2026-11-29T00:00:03Z', kind: 'trace', stage: 'fulltext_paper', message: 'Paper 1 waited 90 seconds',
+      data: { event: 'waiting', step: 'download', paper_id: 'p1', elapsed_seconds: 90 } },
+    { seq: 4, timestamp: '2026-11-29T00:00:04Z', kind: 'trace', stage: 'fulltext_paper', message: 'Paper 2 waited 30 seconds',
+      data: { event: 'waiting', step: 'download', paper_id: 'p2', elapsed_seconds: 30 } },
+    { seq: 5, timestamp: '2026-11-29T00:00:05Z', kind: 'trace', stage: 'fulltext_paper', message: 'Paper 1 downloaded',
+      data: { event: 'finish', step: 'download', paper_id: 'p1', status: 'downloaded' } },
+  ];
+  const initialRows = timelineEventRows(events.slice(0, 2));
+  const rows = timelineEventRows(events);
+  assert.deepEqual(rows.map(row => row.event.seq), [3, 4, 5]);
+  assert.equal(rows[0].key, initialRows[0].key);
+  assert.equal(rows[1].key, initialRows[1].key);
+  assert.deepEqual(rows.slice(0, 2).map(row => row.event.data.elapsed_seconds), [90, 30]);
+  assert.equal(buildRunTimeline(events)[0].events.length, events.length);
+
+  const retried = timelineEventRows([...events, { seq: 6, timestamp: '2026-11-29T00:00:06Z', kind: 'trace', stage: 'fulltext_paper',
+    data: { event: 'waiting', step: 'download', paper_id: 'p1', elapsed_seconds: 5 } }]);
+  assert.deepEqual(retried.map(row => row.event.seq), [3, 4, 5, 6]);
+  const timeline = source('layout/components/activity/RunTimeline.tsx');
+  assert.match(timeline, /timelineEventRows\(item\.events\)/);
+});
+
+test('run timeline attributes work to real Agent roles without labeling tools as agents', () => {
+  const { buildRunTimeline, runAgentInfo } = load('utils/runTimeline.ts');
+  const events = [
+    { seq: 1, timestamp: '2026-11-29T00:00:00Z', kind: 'progress', message: '调用 MCP 工具：search_papers', data: {} },
+    { seq: 2, timestamp: '2026-11-29T00:00:01Z', kind: 'trace', stage: 'selector', data: { event: 'start', agent: 'llm_selector' } },
+    { seq: 3, timestamp: '2026-11-29T00:00:02Z', kind: 'trace', stage: 'research_summarize', data: { event: 'start', agent: 'llm_research_analyst', paper_id: 'p1' } },
+    { seq: 4, timestamp: '2026-11-29T00:00:03Z', kind: 'trace', stage: 'research_report', data: { event: 'start', agent: 'llm_research_analyst' } },
+    { seq: 5, timestamp: '2026-11-29T00:00:04Z', kind: 'trace', stage: 'fulltext_paper', data: { event: 'start', paper_id: 'p1' } },
+  ];
+  const items = buildRunTimeline(events);
+  assert.equal(items.find(item => item.kind === 'tool').agent, 'main');
+  assert.equal(items.find(item => item.kind === 'selection').agent, 'selector');
+  assert.equal(items.find(item => item.kind === 'analysis').agent, 'research');
+  assert.equal(items.find(item => item.kind === 'report').agent, 'research');
+  assert.equal(items.find(item => item.kind === 'fulltext').agent, undefined);
+  assert.deepEqual(Object.values(runAgentInfo).map(item => item.name), ['MainAgent', 'Selector', 'Research Analyst']);
+  const timeline = source('layout/components/activity/RunTimeline.tsx');
+  assert.match(timeline, /<AgentRoleFlow agents=\{flowAgents\}\/>/);
+  assert.match(timeline, /\.filter\(agent => items\.some\(item => item\.agent === agent\)\)/);
+  assert.doesNotMatch(timeline, /run-agent-flow-arrow/);
+  assert.match(timeline, /data-agent=\{item\.agent\}/);
+  assert.match(timeline, /item\.agent && <AgentBadge/);
+  const theme = source('theme/theme.css');
+  assert.match(theme, /\.run-agent-badge\.agent-main/);
+  assert.match(theme, /\.run-agent-badge\.agent-selector/);
+  assert.match(theme, /\.run-agent-badge\.agent-research/);
 });
 
 test('paper reader exposes three peer views and keeps PDF navigation controls', () => {

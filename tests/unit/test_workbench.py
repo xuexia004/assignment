@@ -289,7 +289,10 @@ def test_independent_method_controls_preserve_other_options_and_submitted_job(tm
     asyncio.run(scenario())
 
 
-def test_report_strategy_persists_independently_and_freezes_submitted_jobs(tmp_path):
+@pytest.mark.parametrize(("initial", "strategy"), [
+    ("legacy", "structured"), ("legacy", "narrative"), ("narrative", "legacy"),
+])
+def test_report_strategy_persists_independently_and_freezes_submitted_jobs(tmp_path, initial, strategy):
     from paper_agent.main_agent import server_environment
     from paper_agent.web import UIError
 
@@ -300,30 +303,30 @@ def test_report_strategy_persists_independently_and_freezes_submitted_jobs(tmp_p
             observed.append(settings.report_strategy)
             return await _runner(job, settings, progress)
 
-        bench = Workbench(Settings(data_dir=tmp_path / "data", report_strategy="legacy"),
+        bench = Workbench(Settings(data_dir=tmp_path / "data", report_strategy=initial),
                           root=tmp_path / "web", research_runner=runner)
-        assert bench.public_config()["report_strategy"] == "legacy"
+        assert bench.public_config()["report_strategy"] == initial
         bench.save_config({"research_profile": "grounded"})
         before = bench.public_config()
-        changed = bench.save_config({"report_strategy": "structured"})
+        changed = bench.save_config({"report_strategy": strategy})
         assert {key: value for key, value in changed.items() if key != "report_strategy"} == {
             key: value for key, value in before.items() if key != "report_strategy"
         }
-        assert server_environment(bench.settings())["PAPER_AGENT_REPORT_STRATEGY"] == "structured"
+        assert server_environment(bench.settings())["PAPER_AGENT_REPORT_STRATEGY"] == strategy
         reloaded = Workbench(bench.base, root=bench.root)
-        assert reloaded.public_config()["report_strategy"] == "structured"
+        assert reloaded.public_config()["report_strategy"] == strategy
         reloaded.save_config({"research_profile": "baseline"})
-        assert reloaded.settings().report_strategy == "structured"
+        assert reloaded.settings().report_strategy == strategy
         assert reloaded.settings().paper_analysis_strategy == "direct"
         session = bench.create_session()
         job = bench.submit(session["session_id"], {"idea": "agent memory", "top_k": 3, "mode": "demo"})
         snapshot = dict(bench.jobs[job["job_id"]]["_experiment_snapshot"])
-        bench.save_config({"report_strategy": "legacy"})
+        bench.save_config({"report_strategy": initial})
         await bench.tasks[job["job_id"]]
-        assert observed == ["structured"]
+        assert observed == [strategy]
         assert bench.jobs[job["job_id"]]["_experiment_snapshot"] == snapshot
-        assert snapshot["config"]["report_strategy"] == "structured"
-        assert bench.settings().report_strategy == "legacy"
+        assert snapshot["config"]["report_strategy"] == strategy
+        assert bench.settings().report_strategy == initial
         before = bench.public_config()
         for value in ("other", True, ["structured"], None, 1):
             with pytest.raises(UIError):

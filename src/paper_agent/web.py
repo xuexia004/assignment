@@ -35,7 +35,7 @@ from paper_agent.api_bridge import (
     redact_secrets,
     resolve_artifact,
 )
-from paper_agent.config import RESEARCH_PROFILES, Settings
+from paper_agent.config import REPORT_STRATEGIES, RESEARCH_PROFILES, Settings
 from paper_agent.conversations import ConversationStore, discussion_messages
 from paper_agent.llm_client import ChatClient, LLMError, LLMOutputError
 from paper_agent.models import DeliveryStatus, Paper, PipelineResult
@@ -263,7 +263,7 @@ class Workbench:
             raise UIError("模型设置包含不支持的字段。")
         updated = dict(self.preferences)
         if "report_strategy" in values:
-            if not isinstance(values["report_strategy"], str) or values["report_strategy"] not in {"legacy", "structured"}:
+            if not isinstance(values["report_strategy"], str) or values["report_strategy"] not in REPORT_STRATEGIES:
                 raise UIError("综合报告方法不正确。")
             updated["report_strategy"] = values["report_strategy"]
         if method_keys.intersection(values) or values.get("research_profile") == "custom":
@@ -748,7 +748,7 @@ class Workbench:
         if any(self.jobs.get(j, {}).get("status") in ACTIVE for j in session["job_ids"]):
             raise UIError("这个会话还有任务在运行，请先等待完成或停止任务。", 409)
         idea, query = values.get("idea", ""), values.get("query", "")
-        top_k, mode = values.get("top_k", 5), values.get("mode", "live")
+        top_k, mode = values.get("top_k", 3), values.get("mode", "live")
         execution = values.get("execution_mode", "auto")
         if not isinstance(idea, str) or not 3 <= len(idea.strip()) <= 12000:
             raise UIError("请输入 3 至 12000 字的研究问题。")

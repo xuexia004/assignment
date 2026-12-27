@@ -46,6 +46,40 @@ def test_structured_json_and_injected_transport_not_closed():
     asyncio.run(run())
 
 
+def test_stage_output_limit_does_not_change_shared_default():
+    async def run():
+        requested_limits = []
+
+        def respond(request):
+            payload = json.loads(request.content)
+            requested_limits.append(payload["max_tokens"])
+            return httpx.Response(200, json=completion('{"result":"valid"}'))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            llm = ChatClient(settings(), client=http)
+            await llm.json("system", "report", max_output_tokens=8192)
+            await llm.json("system", "summary")
+            assert requested_limits == [8192, 4000]
+            assert llm.settings.llm_max_output_tokens == 4000
+            with pytest.raises(ValueError, match="max_output_tokens"):
+                await llm.json("system", "invalid", max_output_tokens=0)
+    asyncio.run(run())
+
+
+def test_truncated_output_has_stable_machine_reason():
+    async def run():
+        body = completion('{"result":"incomplete"}')
+        body["choices"][0]["finish_reason"] = "length"
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+        ) as http:
+            llm = ChatClient(settings(), client=http)
+            with pytest.raises(LLMOutputError) as failure:
+                await llm.json("system", "report", max_output_tokens=8192)
+            assert failure.value.reason == "output_truncated"
+    asyncio.run(run())
+
+
 def test_rate_limit_retry_count_and_backoff():
     async def run():
         calls, delays = [], []
